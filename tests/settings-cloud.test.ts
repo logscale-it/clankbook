@@ -116,3 +116,12 @@ test("lowering the invoice incrementor surfaces a readable error", async () => {
   const patch = calls.find((c) => c.method === "PATCH" && c.path === "/api/settings");
   expect(patch?.body.show_clankbook_footer).toBe(0);
 });
+
+test("organisation settings normalize non-string registering_id values from older servers", async () => {
+  routes["GET /api/settings"] = [200, { company_id: 1 }];
+  routes["GET /api/company"] = [200, { id: 1, name: "ACME", registering_id: 0 }];
+  expect((await getOrganizationSettings()).registering_id).toBe("");
+
+  routes["GET /api/company"] = [200, { id: 1, name: "ACME", registering_id: 123456789 }];
+  expect((await getOrganizationSettings()).registering_id).toBe("123456789");
+});

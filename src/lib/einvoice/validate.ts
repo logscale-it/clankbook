@@ -21,7 +21,7 @@ export interface EInvoiceIssue {
   rule: string;
 }
 
-const isBlank = (v: string | undefined | null) => !v || !v.trim();
+const isBlank = (v: string | undefined | null) => typeof v !== "string" || !v.trim();
 
 export function isValidIsoDate(s: string | undefined | null): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s ?? "");

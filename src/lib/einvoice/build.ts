@@ -25,8 +25,9 @@ export interface InvoiceXmlSources {
   snapshot?: Invoice | null;
 }
 
+const str = (s: unknown) => (typeof s === "string" ? s : "");
 const compact = (s: string | null | undefined) =>
-  (s ?? "").replace(/\s+/g, "").toUpperCase();
+  str(s).replace(/\s+/g, "").toUpperCase();
 
 /**
  * Structured e-invoice data for the same invoice the PDF shows. The visual
@@ -61,7 +62,7 @@ export function buildInvoiceXmlData(
         org.default_legal_country ||
         "DE",
       vatId: compact(pdf.issuerVatId) || undefined,
-      taxNumber: pdf.issuerTaxNumber || undefined,
+      taxNumber: str(pdf.issuerTaxNumber).trim() || undefined,
       bankIban: compact(pdf.issuerBankIban) || undefined,
       bankBic: compact(pdf.issuerBankBic) || undefined,
       bankAccountHolder: pdf.issuerBankAccountHolder || undefined,

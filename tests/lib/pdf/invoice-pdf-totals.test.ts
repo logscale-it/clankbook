@@ -332,4 +332,50 @@ describe("issuer tax identifier footer rendering", () => {
     expect(textOff).not.toContain("clankbook.app");
     expect(textOff).not.toContain("Erstellt mit Clankbook");
   });
+
+  test("does not throw if optional string fields arrive as non-strings at runtime", async () => {
+    const { createInvoicePdf } = await import("../../../src/lib/pdf/invoice-pdf-writer");
+    const { buildInvoiceXmlData } = await import("../../../src/lib/einvoice/build");
+    const { validateInvoiceXmlData } = await import("../../../src/lib/einvoice/validate");
+    const { createEInvoice } = await import("../../../src/lib/einvoice/export");
+
+    const dirty = makeInvoice({
+      issuerTaxNumber: 0 as unknown as string,
+      issuerVatId: "DE123456789",
+      issuerAddress: undefined as unknown as string,
+      recipientAddress: null as unknown as string,
+      issuerBankIban: "DE89370400440532013000",
+      issuerBankBic: 12345 as unknown as string,
+      logoDataUrl: 0 as unknown as string,
+    });
+    const bytes = await createInvoicePdf(dirty);
+    expect(bytes.byteLength).toBeGreaterThan(100);
+    const html = generateInvoiceHtml(dirty);
+    expect(html).toContain("DE123456789");
+
+    const xml = buildInvoiceXmlData(dirty, {
+      org: {
+        street: "Example Street 1",
+        postal_code: "10115",
+        city: "Berlin",
+        email: "hello@example.test",
+        phone_number: "+49 30 123456",
+        default_legal_country: "DE",
+      },
+      company: null,
+      customer: {
+        id: 1,
+        name: "Customer GmbH",
+        street: "Customer Street 2",
+        postal_code: "10115",
+        city: "Berlin",
+        country_code: "DE",
+        email: "buyer@example.test",
+      } as any,
+    });
+    expect(xml.seller.taxNumber).toBeUndefined();
+    expect(validateInvoiceXmlData(xml, "zugferd").filter((i) => i.severity === "error")).toEqual([]);
+    const zugferd = await createEInvoice(dirty, xml, "zugferd");
+    expect(zugferd.bytes.byteLength).toBeGreaterThan(100);
+  });
 });

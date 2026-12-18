@@ -45,11 +45,11 @@ function yPt(yMm: number): number {
 }
 
 function textWidthMm(text: string, font: PDFFont, sizePt: number): number {
-	return font.widthOfTextAtSize(text, sizePt) * 0.3528;
+	return font.widthOfTextAtSize(typeof text === 'string' ? text : String(text ?? ''), sizePt) * 0.3528;
 }
 
 function splitText(text: string, font: PDFFont, sizePt: number, maxWidthMm: number): string[] {
-	const words = text.split(/\s+/);
+	const words = (typeof text === 'string' ? text : String(text ?? '')).split(/\s+/);
 	const lines: string[] = [];
 	let current = '';
 	for (const word of words) {
@@ -67,7 +67,7 @@ function splitText(text: string, font: PDFFont, sizePt: number, maxWidthMm: numb
 }
 
 function drawText(page: PDFPage, text: string, xMm: number, yMm: number, font: PDFFont, sizePt: number, color: ReturnType<typeof rgb>) {
-	page.drawText(text, { x: mm2pt(xMm), y: yPt(yMm), size: sizePt, font, color });
+	page.drawText(typeof text === 'string' ? text : String(text ?? ''), { x: mm2pt(xMm), y: yPt(yMm), size: sizePt, font, color });
 }
 
 function drawTextRight(page: PDFPage, text: string, xRightMm: number, yMm: number, font: PDFFont, sizePt: number, color: ReturnType<typeof rgb>) {
@@ -126,7 +126,8 @@ export async function createInvoicePdf(data: InvoicePdfData, opts: CreateInvoice
 	drawText(page, data.recipientName, ML, y, fontBold, 8.25, C.text);
 	y += 3.5;
 
-	const addrParts = data.recipientAddress.split(',').map((p) => p.trim()).filter(Boolean);
+	const str = (v: unknown) => (typeof v === 'string' ? v : '');
+	const addrParts = str(data.recipientAddress).split(',').map((p) => p.trim()).filter(Boolean);
 	for (const part of addrParts) {
 		drawText(page, part, ML, y, font, 7.1, C.gray2);
 		y += 3;
@@ -137,7 +138,7 @@ export async function createInvoicePdf(data: InvoicePdfData, opts: CreateInvoice
 	let iy = recipientStartY;
 	const issuerParts = [
 		data.issuerName,
-		...data.issuerAddress.split(',').map((p) => p.trim()),
+		...str(data.issuerAddress).split(',').map((p) => p.trim()),
 		'',
 		data.issuerPhone ? `${tr.tel} ${data.issuerPhone}` : '',
 		data.issuerEmail,
@@ -338,7 +339,7 @@ export async function createInvoicePdf(data: InvoicePdfData, opts: CreateInvoice
 	const col1X = ML;
 	const col2X = ML + CW / 3;
 
-	const f1Parts = [data.issuerName, ...data.issuerAddress.split(',').map((p) => p.trim()), data.issuerPhone ? `${tr.tel} ${data.issuerPhone}` : '', data.issuerEmail].filter(Boolean);
+	const f1Parts = [data.issuerName, ...str(data.issuerAddress).split(',').map((p) => p.trim()), data.issuerPhone ? `${tr.tel} ${data.issuerPhone}` : '', data.issuerEmail].filter(Boolean);
 	let fy = footerY;
 	for (const p of f1Parts) { drawText(page, p, col1X, fy, font, fSize, C.light); fy += 2.2; }
 
@@ -347,8 +348,8 @@ export async function createInvoicePdf(data: InvoicePdfData, opts: CreateInvoice
 	const colWidth = CW / 3;
 	for (const p of f2Parts) { const tw = textWidthMm(p, font, fSize); drawText(page, p, col2X + (colWidth - tw) / 2, fy, font, fSize, C.light); fy += 2.2; }
 
-	const vatId = data.issuerVatId?.trim() ?? '';
-	const taxNumber = data.issuerTaxNumber?.trim() ?? '';
+	const vatId = str(data.issuerVatId).trim();
+	const taxNumber = str(data.issuerTaxNumber).trim();
 	const f3Parts = [vatId ? `${profile.vatIdLabel} ${vatId}` : '', taxNumber && (!vatId || profile.requiredPdfFields.includes('taxId')) ? `${profile.taxIdLabel} ${taxNumber}` : '', data.issuerWebsite || ''].filter(Boolean);
 	fy = footerY;
 	for (const p of f3Parts) { drawTextRight(page, p, PW - MR, fy, font, fSize, C.light); fy += 2.2; }

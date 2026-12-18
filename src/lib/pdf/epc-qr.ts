@@ -6,12 +6,14 @@
 import { encode } from "uqr";
 import type { InvoicePdfData } from "./invoice-pdf";
 
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
 /** Payload string, or null when the invoice cannot be paid by SEPA transfer. */
 export function epcPayload(
   data: InvoicePdfData,
   remittance: string,
 ): string | null {
-  const iban = data.issuerBankIban.replace(/\s+/g, "").toUpperCase();
+  const iban = str(data.issuerBankIban).replace(/\s+/g, "").toUpperCase();
   const c = data.totalCents;
   if (!iban || data.currency !== "EUR" || c < 1 || c > 99_999_999_999)
     return null;
@@ -20,13 +22,13 @@ export function epcPayload(
     "002",
     "1", // UTF-8
     "SCT",
-    data.issuerBankBic.replace(/\s+/g, "").toUpperCase(),
-    (data.issuerBankAccountHolder || data.issuerName).slice(0, 70),
+    str(data.issuerBankBic).replace(/\s+/g, "").toUpperCase(),
+    (str(data.issuerBankAccountHolder) || str(data.issuerName)).slice(0, 70),
     iban,
     `EUR${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")}`,
     "", // purpose code
     "", // structured reference
-    remittance.slice(0, 140),
+    str(remittance).slice(0, 140),
   ].join("\n");
 }
 

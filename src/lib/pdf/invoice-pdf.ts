@@ -63,7 +63,7 @@ export interface InvoicePdfData {
 }
 
 function esc(s: string): string {
-	return s
+	return String(s ?? '')
 		.replace(/&/g, '&amp;')
 		.replace(/</g, '&lt;')
 		.replace(/>/g, '&gt;')
@@ -73,7 +73,7 @@ function esc(s: string): string {
 const SAFE_LOGO_DATA_URL = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
 
 export function fmtDate(dateStr: string, locale: string = 'de-DE'): string {
-	if (!dateStr) return '';
+	if (typeof dateStr !== 'string' || !dateStr) return '';
 	const [y, m, d] = dateStr.split('-');
 	if (!y || !m || !d) return esc(dateStr);
 	const formatted = locale.startsWith('en')
@@ -138,7 +138,7 @@ export function generateInvoiceHtml(data: InvoicePdfData): string {
 			: '';
 
 	const safeLogoUrl =
-		data.logoDataUrl && SAFE_LOGO_DATA_URL.test(data.logoDataUrl.trim())
+		typeof data.logoDataUrl === 'string' && SAFE_LOGO_DATA_URL.test(data.logoDataUrl.trim())
 			? data.logoDataUrl.trim()
 			: '';
 	const logoHtml = safeLogoUrl ? `<img src="${esc(safeLogoUrl)}" class="logo" />` : '';
@@ -159,9 +159,10 @@ export function generateInvoiceHtml(data: InvoicePdfData): string {
 	if (tr.reverseCharge) legalNotices.push(tr.reverseCharge);
 	if (tr.smallBusiness) legalNotices.push(tr.smallBusiness);
 
+	const str = (v: unknown) => (typeof v === 'string' ? v : '');
 	const footerCol1Parts = [
 		data.issuerName,
-		...data.issuerAddress.split(',').map((s) => s.trim()),
+		...str(data.issuerAddress).split(',').map((s) => s.trim()),
 		data.issuerPhone ? `${tr.tel} ${data.issuerPhone}` : '',
 		data.issuerEmail
 	].filter(Boolean);
@@ -173,8 +174,8 @@ export function generateInvoiceHtml(data: InvoicePdfData): string {
 		data.issuerBankBic ? `BIC ${data.issuerBankBic}` : ''
 	].filter(Boolean);
 
-	const vatId = data.issuerVatId?.trim() ?? '';
-	const taxNumber = data.issuerTaxNumber?.trim() ?? '';
+	const vatId = str(data.issuerVatId).trim();
+	const taxNumber = str(data.issuerTaxNumber).trim();
 	const footerCol3Parts = [
 		vatId ? `${profile.vatIdLabel} ${vatId}` : '',
 		taxNumber && (!vatId || profile.requiredPdfFields.includes('taxId'))
@@ -187,7 +188,7 @@ export function generateInvoiceHtml(data: InvoicePdfData): string {
 
 	const issuerInfoParts = [
 		data.issuerName,
-		...data.issuerAddress.split(',').map((s) => s.trim()),
+		...str(data.issuerAddress).split(',').map((s) => s.trim()),
 		'',
 		data.issuerPhone ? `${tr.tel} ${data.issuerPhone}` : '',
 		data.issuerEmail,

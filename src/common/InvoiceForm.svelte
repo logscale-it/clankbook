@@ -374,7 +374,9 @@
 		const missing: string[] = [];
 		if (!data.issuerName) missing.push(t('invoiceForm.missingCompanyName'));
 		if (!data.issuerAddress) missing.push(t('invoiceForm.missingCompanyAddress'));
-		if (!data.issuerVatId?.trim() && !data.issuerTaxNumber?.trim()) missing.push(t('invoiceForm.missingVatId'));
+		const hasVatId = typeof data.issuerVatId === 'string' && data.issuerVatId.trim().length > 0;
+		const hasTaxNumber = typeof data.issuerTaxNumber === 'string' && data.issuerTaxNumber.trim().length > 0;
+		if (!hasVatId && !hasTaxNumber) missing.push(t('invoiceForm.missingVatId'));
 		if (!data.recipientName) missing.push(t('invoiceForm.missingCustomerName'));
 		if (!data.invoiceNumber) missing.push(t('invoiceForm.missingInvoiceNumber'));
 		if (data.items.length === 0 || !data.items.some(i => i.description && i.unitPriceNetCents > 0)) missing.push(t('invoiceForm.missingLineItem'));

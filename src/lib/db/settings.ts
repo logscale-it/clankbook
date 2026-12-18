@@ -99,8 +99,13 @@ async function getRemoteOrganization(): Promise<UpsertOrganizationSettings> {
     ...pick(s, SETTINGS_KEYS),
   };
   const org = { ...ORGANIZATION_DEFAULT };
-  for (const k of Object.keys(org) as (keyof UpsertOrganizationSettings)[])
-    if (src[k] != null) (org as any)[k] = src[k];
+  for (const k of Object.keys(org) as (keyof UpsertOrganizationSettings)[]) {
+    const v = src[k];
+    if (v == null) continue;
+    if (typeof v === "string") (org as any)[k] = v;
+    else if (k === "registering_id" && v === 0) (org as any)[k] = "";
+    else (org as any)[k] = String(v);
+  }
   return org;
 }
 
