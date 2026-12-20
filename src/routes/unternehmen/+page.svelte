@@ -8,8 +8,10 @@
 	import Select from '../../common/Select.svelte';
 	import { createCompany, listCompanies } from '$lib/db/companies';
 	import { createCustomer, listCustomers, updateCustomer } from '$lib/db/customers';
+	import { listDatevAccounts } from '$lib/db/datev-accounts';
+	import { isValidDatevAccount, isValidDatevBuKey } from '$lib/datev/accounts';
 	import { anonymizeCustomer } from '$lib/db/dsgvo_erasure';
-	import type { Customer } from '$lib/db/types';
+	import type { Customer, DatevAccount } from '$lib/db/types';
 	import { t, tp } from '$lib/i18n';
 	import { isValidVatId } from '$lib/validation';
 	import { toasts } from '$lib/ui/toasts.svelte';
@@ -29,6 +31,8 @@
 		vatId: string;
 		website: string;
 		type: string;
+		datevAccount: string;
+		datevBuKey: string;
 	};
 
 	const typeOptions = $derived([
@@ -52,12 +56,15 @@
 		phone: '',
 		vatId: '',
 		website: '',
-		type: 'kunde'
+		type: 'kunde',
+		datevAccount: '',
+		datevBuKey: ''
 	});
 
 	// Subcontractors only read customers of assigned projects (server: writes 403).
 	const canWrite = $derived(!isSub());
 	let customers = $state<Customer[]>([]);
+	let datevAccounts = $state<DatevAccount[]>([]);
 	let search = $state('');
 	let typeFilter = $state('');
 	let loading = $state(true);
@@ -70,15 +77,34 @@
 	let erasingCustomerId = $state<number | null>(null);
 	// DSGVO erasure is irreversible: confirm in a dialog, not an undo toast.
 	let eraseTarget = $state<Customer | null>(null);
-	const cols = 'minmax(0,1.4fr) minmax(0,0.8fr) minmax(0,1fr) minmax(0,0.6fr) minmax(0,0.8fr) minmax(0,1.4fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.9fr) 152px';
+	const cols = 'minmax(0,1.3fr) minmax(0,0.75fr) minmax(0,0.9fr) minmax(0,0.55fr) minmax(0,0.75fr) minmax(0,1.3fr) minmax(0,0.85fr) minmax(0,0.85fr) minmax(0,0.8fr) minmax(0,0.75fr) 152px';
 
-	// Live USt-IdNr (VAT ID) validation for the add/edit forms. Empty is allowed
-	// (the field is optional); a non-empty malformed value shows inline guidance.
+	// Live USt-IdNr (VAT ID) & DATEV account validation for add/edit forms.
 	const vatIdError = $derived(
 		form.vatId.trim() && !isValidVatId(form.vatId) ? t('common.invalidVatId') : ''
 	);
 	const editVatIdError = $derived(
 		editForm.vatId.trim() && !isValidVatId(editForm.vatId) ? t('common.invalidVatId') : ''
+	);
+	const datevAccountError = $derived(
+		form.datevAccount.trim() && !isValidDatevAccount(form.datevAccount)
+			? t('settings.datevAccountInvalid')
+			: ''
+	);
+	const datevBuError = $derived(
+		form.datevBuKey.trim() && !isValidDatevBuKey(form.datevBuKey)
+			? t('settings.datevAccountBuInvalid')
+			: ''
+	);
+	const editDatevAccountError = $derived(
+		editForm.datevAccount.trim() && !isValidDatevAccount(editForm.datevAccount)
+			? t('settings.datevAccountInvalid')
+			: ''
+	);
+	const editDatevBuError = $derived(
+		editForm.datevBuKey.trim() && !isValidDatevBuKey(editForm.datevBuKey)
+			? t('settings.datevAccountBuInvalid')
+			: ''
 	);
 
 	const filteredCustomers = $derived.by(() => {
@@ -136,7 +162,9 @@
 			phone: customer.phone ?? '',
 			vatId: customer.vat_id ?? '',
 			website: customer.website ?? '',
-			type: customer.type ?? 'kunde'
+			type: customer.type ?? 'kunde',
+			datevAccount: customer.datev_account ?? '',
+			datevBuKey: customer.datev_bu_key ?? ''
 		};
 	}
 
@@ -144,6 +172,7 @@
 		loading = true;
 		const companyId = await ensureCompanyId();
 		customers = await listCustomers(companyId);
+		datevAccounts = await listDatevAccounts(companyId).catch(() => []);
 		loading = false;
 	}
 
@@ -165,7 +194,9 @@
 			country_code: 'DE',
 			vat_id: form.vatId.trim() || null,
 			website: form.website.trim() || null,
-			type: form.type
+			type: form.type,
+			datev_account: form.datevAccount.trim() || null,
+			datev_bu_key: form.datevBuKey.trim() || null
 		});
 
 		form = initialForm();
@@ -196,7 +227,9 @@
 			city: editForm.city.trim() || null,
 			vat_id: editForm.vatId.trim() || null,
 			website: editForm.website.trim() || null,
-			type: editForm.type
+			type: editForm.type,
+			datev_account: editForm.datevAccount.trim() || null,
+			datev_bu_key: editForm.datevBuKey.trim() || null
 		});
 		cancelEdit();
 		saving = false;
@@ -279,6 +312,11 @@
 <svelte:window onkeydown={onKeydown} />
 
 <section class="space-y-6">
+	<datalist id="customer-datev-accounts">
+		{#each datevAccounts as a (a.id)}
+			<option value={a.account_number}>{a.account_number} – {a.name}</option>
+		{/each}
+	</datalist>
 	<header class="flex flex-wrap items-start justify-between gap-3">
 		<div>
 			<h1 class="page-header">{t('companies.title')}</h1>
@@ -310,12 +348,14 @@
 			<TextInput bind:value={form.phone} label={t('companies.phone')} placeholder="+49 ..." />
 			<TextInput bind:value={form.vatId} label={t('companies.vatId')} placeholder="DE123456789" error={vatIdError} />
 			<TextInput bind:value={form.website} label={t('companies.website')} placeholder="firma.de" />
+			<TextInput bind:value={form.datevAccount} label={t('companies.datevAccount')} placeholder={t('companies.datevAccountPlaceholder')} list="customer-datev-accounts" error={datevAccountError} />
+			<TextInput bind:value={form.datevBuKey} label={t('companies.datevBuKey')} placeholder={t('companies.datevBuKeyPlaceholder')} error={datevBuError} />
 		</div>
 		<div class="flex justify-end">
 			<button
 				type="button"
 				onclick={addCustomer}
-				disabled={saving || !form.name.trim() || !!vatIdError}
+				disabled={saving || !form.name.trim() || !!vatIdError || !!datevAccountError || !!datevBuError}
 				class="btn-primary"
 			>
 				{saving ? t('common.saving') : t('companies.saveCompany')}
@@ -380,6 +420,7 @@
 							<div class="px-3 py-2.5">{t('companies.phone')}</div>
 							<div class="px-3 py-2.5">{t('companies.vatId')}</div>
 							<div class="px-3 py-2.5">{t('companies.website')}</div>
+							<div class="px-3 py-2.5">{t('companies.datevAccount')}</div>
 							<div class="px-3 py-2.5 text-right">{t('common.action')}</div>
 						</div>
 
@@ -406,8 +447,12 @@
 										<div class="px-3 py-2"><input bind:value={editForm.phone} aria-label={t('companies.phone')} class="input-base input-valid rounded-lg px-2 py-1" /></div>
 										<div class="px-3 py-2"><input bind:value={editForm.vatId} aria-label={t('companies.vatId')} title={editVatIdError} aria-invalid={editVatIdError ? 'true' : undefined} class="input-base rounded-lg px-2 py-1 {editVatIdError ? 'input-error' : 'input-valid'}" /></div>
 										<div class="px-3 py-2"><input bind:value={editForm.website} aria-label={t('companies.website')} class="input-base input-valid rounded-lg px-2 py-1" /></div>
+										<div class="flex gap-1 px-3 py-2">
+											<input bind:value={editForm.datevAccount} aria-label={t('companies.datevAccount')} list="customer-datev-accounts" title={editDatevAccountError} aria-invalid={editDatevAccountError ? 'true' : undefined} placeholder="10801" class="input-base w-20 rounded-lg px-2 py-1 text-xs tabular-nums {editDatevAccountError ? 'input-error' : 'input-valid'}" />
+											<input bind:value={editForm.datevBuKey} aria-label={t('companies.datevBuKey')} title={editDatevBuError} aria-invalid={editDatevBuError ? 'true' : undefined} placeholder="BU" class="input-base w-12 rounded-lg px-2 py-1 text-xs tabular-nums {editDatevBuError ? 'input-error' : 'input-valid'}" />
+										</div>
 										<div class="flex justify-end gap-2 px-3 py-2 text-xs">
-											<button type="button" onclick={saveEdit} class="btn-primary px-2.5 py-1 text-xs" disabled={saving || !editForm.name.trim() || !!editVatIdError}>{t('common.save')}</button>
+											<button type="button" onclick={saveEdit} class="btn-primary px-2.5 py-1 text-xs" disabled={saving || !editForm.name.trim() || !!editVatIdError || !!editDatevAccountError || !!editDatevBuError}>{t('common.save')}</button>
 											<button type="button" onclick={cancelEdit} class="btn-secondary px-2.5 py-1 text-xs">{t('common.cancel')}</button>
 										</div>
 									{:else}
@@ -424,6 +469,13 @@
 										<div class="truncate px-3 py-2">{customer.phone || '—'}</div>
 										<div class="truncate px-3 py-2 text-xs tabular-nums">{customer.vat_id || '—'}</div>
 										<div class="truncate px-3 py-2" title={customer.website ?? ''}>{customer.website || '—'}</div>
+										<div class="truncate px-3 py-2 font-mono text-xs tabular-nums">
+											{#if customer.datev_account}
+												{customer.datev_account}{#if customer.datev_bu_key} <span class="text-zinc-400">(BU {customer.datev_bu_key})</span>{/if}
+											{:else}
+												—
+											{/if}
+										</div>
 										<div class="row-actions gap-0.5 px-2 py-2">
 											<button
 												type="button"

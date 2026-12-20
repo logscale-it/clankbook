@@ -10,7 +10,23 @@
 	import Dialog from '../../common/Dialog.svelte';
 	import { getUstvaData, getEuerData, getEuerReport } from '$lib/db/tax-reports';
 	import { getDatevBookingRows } from '$lib/db/datev';
-	import { importBankTransactions } from '$lib/db/bank-transactions';
+	import {
+		importBankTransactions,
+		listBankTransactions,
+		updateBankTransactionAccount,
+		type StoredBankTransaction
+	} from '$lib/db/bank-transactions';
+	import { listDatevAccounts } from '$lib/db/datev-accounts';
+	import { listCustomers } from '$lib/db/customers';
+	import {
+		isValidDatevAccount,
+		isValidDatevBuKey,
+		parseDatevAccountDefaults,
+		resolveBankAccounts,
+		resolveDatevAccounts,
+		type DatevAccountDefaults
+	} from '$lib/datev/accounts';
+	import type { Customer, DatevAccount } from '$lib/db/types';
 	import { loadSpaces, parseBankCsv, saveSpaces, undecidedPartners, type UndecidedPartner } from '$lib/csv/bank-csv';
 	import { generateUstvaCsv } from '$lib/csv/ustva-csv';
 	import { generateEuerCsv } from '$lib/csv/euer-csv';
@@ -432,6 +448,102 @@
 	let classifyOpen = $state(false);
 	let savingClassify = $state(false);
 
+	// Bank transaction DATEV account assignment dialog.
+	let bankModalOpen = $state(false);
+	let bankTxLoading = $state(false);
+	let bankTransactions = $state<StoredBankTransaction[]>([]);
+	let bankRules = $state<DatevAccount[]>([]);
+	let bankCustomers = $state<Customer[]>([]);
+	let bankPrivateSetting = $state('');
+	let bankSkr = $state<'03' | '04'>('03');
+	let bankDefaults = $state<DatevAccountDefaults>({});
+	let bankEdits = $state<Record<number, { account: string; buKey: string }>>({});
+	let savingBankId = $state<number | null>(null);
+
+	async function openBankAccountsDialog() {
+		bankModalOpen = true;
+		bankTxLoading = true;
+		try {
+			const companyId = await ensureCompanyId();
+			const [txs, rules, customers, org] = await Promise.all([
+				listBankTransactions(companyId, year),
+				listDatevAccounts(companyId).catch(() => []),
+				listCustomers(companyId).catch(() => []),
+				getOrganizationSettings()
+			]);
+			bankTransactions = txs;
+			bankRules = rules;
+			bankCustomers = customers;
+			bankPrivateSetting = org.datev_private_accounts ?? '';
+			bankSkr = org.datev_skr === '04' ? '04' : '03';
+			bankDefaults = parseDatevAccountDefaults(org.datev_default_accounts);
+			bankEdits = Object.fromEntries(
+				txs.map((tx) => [tx.id, { account: tx.datev_account ?? '', buKey: tx.datev_bu_key ?? '' }])
+			);
+		} catch (err) {
+			toasts.error(messageForUnknown(err));
+		} finally {
+			bankTxLoading = false;
+		}
+	}
+
+	function autoBankLabel(tx: StoredBankTransaction): string {
+		const res = resolveBankAccounts({
+			partner_name: tx.partner_name,
+			partner_iban: tx.partner_iban,
+			type: tx.type,
+			reference: tx.reference,
+			amount_cents: tx.amount_cents,
+			datev_account: null,
+			datev_bu_key: null,
+			privateAccounts: bankPrivateSetting,
+			rules: bankRules,
+			customers: bankCustomers
+		});
+		if (res.skip) return t('overview.bankAccountsSkipped');
+		const defaults = resolveDatevAccounts(bankSkr, bankDefaults);
+		const inflow = tx.amount_cents > 0;
+		const acc =
+			res.contraAccount ||
+			(res.private
+				? inflow
+					? defaults.privateIn
+					: defaults.privateOut
+				: inflow
+					? defaults.receivables
+					: defaults.payables);
+		return tp('overview.bankAccountsAuto', { account: res.buKey ? `${acc} (BU ${res.buKey})` : acc });
+	}
+
+	async function saveBankAccount(tx: StoredBankTransaction) {
+		const edit = bankEdits[tx.id] ?? { account: '', buKey: '' };
+		const acc = edit.account.trim();
+		const bu = edit.buKey.trim();
+		if (acc && !isValidDatevAccount(acc)) {
+			toasts.error(t('settings.datevAccountInvalid'));
+			return;
+		}
+		if (bu && !isValidDatevBuKey(bu)) {
+			toasts.error(t('settings.datevAccountBuInvalid'));
+			return;
+		}
+		savingBankId = tx.id;
+		try {
+			await updateBankTransactionAccount(tx.id, {
+				datev_account: acc || null,
+				datev_bu_key: bu || null
+			});
+			bankTransactions = bankTransactions.map((r) =>
+				r.id === tx.id ? { ...r, datev_account: acc || null, datev_bu_key: bu || null } : r
+			);
+			toasts.success(t('overview.bankAccountsSaved'));
+		} catch (err) {
+			toasts.error(messageForUnknown(err));
+		} finally {
+			savingBankId = null;
+		}
+	}
+
 	async function saveClassification() {
 		savingClassify = true;
 		try {
@@ -490,7 +602,8 @@
 				clientNumber: org.datev_client_number,
 				skr: org.datev_skr === '04' ? '04' : '03',
 				year,
-				generatedAt: new Date()
+				generatedAt: new Date(),
+				accountDefaults: parseDatevAccountDefaults(org.datev_default_accounts)
 			});
 			const saved = await saveDatevZipFile(zipBytes, zipFileName);
 			if (saved) toasts.success(t('overview.exportSuccess'));
@@ -797,6 +910,14 @@
 							data-testid="bank-import-input"
 						/>
 					</label>
+					<button
+						type="button"
+						class="btn-secondary"
+						onclick={openBankAccountsDialog}
+						data-testid="bank-accounts-btn"
+					>
+						{t('overview.bankAccountsButton')}
+					</button>
 				{/if}
 			</div>
 
@@ -838,4 +959,80 @@
 		<button type="button" class="btn-secondary" onclick={() => (classifyOpen = false)}>{t('overview.bankClassifyLater')}</button>
 		<button type="button" class="btn-primary" disabled={savingClassify} onclick={saveClassification} data-testid="bank-classify-save">{t('overview.bankClassifySave')}</button>
 	{/snippet}
+</Dialog>
+
+<Dialog bind:open={bankModalOpen} title={tp('overview.bankAccountsTitle', { year })} size="lg">
+	<datalist id="bank-datev-accounts">
+		{#each bankRules as a (a.id)}
+			<option value={a.account_number}>{a.account_number} – {a.name}</option>
+		{/each}
+	</datalist>
+	<p class="mb-4 text-sm text-zinc-600 dark:text-zinc-300">{t('overview.bankAccountsHint')}</p>
+	{#if bankTxLoading}
+		<p class="py-6 text-center text-sm text-zinc-500">{t('overview.loadingData')}</p>
+	{:else if bankTransactions.length === 0}
+		<p class="py-6 text-center text-sm text-zinc-500">{tp('overview.bankAccountsEmpty', { year })}</p>
+	{:else}
+		<div class="max-h-[60vh] overflow-auto">
+			<table class="w-full text-left text-xs">
+				<thead>
+					<tr class="border-b border-zinc-200 text-[11px] uppercase tracking-wider text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+						<th class="px-2 py-2 font-medium">{t('common.date')}</th>
+						<th class="px-2 py-2 font-medium">{t('common.name')}</th>
+						<th class="px-2 py-2 text-right font-medium">{t('invoices.amount')}</th>
+						<th class="px-2 py-2 font-medium">{t('settings.datevAccountNumber')}</th>
+						<th class="px-2 py-2 font-medium">BU</th>
+						<th class="px-2 py-2 text-right font-medium">{t('common.action')}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each bankTransactions as tx (tx.id)}
+						{@const edit = bankEdits[tx.id] ?? { account: '', buKey: '' }}
+						<tr data-testid="bank-transaction-row" class="border-b border-zinc-100 last:border-0 dark:border-zinc-700/50">
+							<td class="px-2 py-2 whitespace-nowrap tabular-nums text-zinc-500">{tx.booking_date}</td>
+							<td class="max-w-[16rem] px-2 py-2">
+								<div class="truncate font-medium text-zinc-900 dark:text-zinc-100" title={tx.partner_name}>{tx.partner_name || '—'}</div>
+								{#if tx.reference}
+									<div class="truncate text-[11px] text-zinc-500" title={tx.reference}>{tx.reference}</div>
+								{/if}
+								<div class="text-[11px] text-zinc-400">{autoBankLabel(tx)}</div>
+							</td>
+							<td class="px-2 py-2 text-right whitespace-nowrap font-medium tabular-nums {tx.amount_cents >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-900 dark:text-zinc-100'}">
+								{formatCurrency(tx.amount_cents / 100)}
+							</td>
+							<td class="px-2 py-2">
+								<input
+									value={edit.account}
+									oninput={(e) => (bankEdits[tx.id] = { ...edit, account: e.currentTarget.value })}
+									list="bank-datev-accounts"
+									placeholder="Auto"
+									aria-label="{t('settings.datevAccountNumber')} {tx.partner_name}"
+									class="input-base input-valid w-24 px-2 py-1 text-xs font-mono tabular-nums"
+								/>
+							</td>
+							<td class="px-2 py-2">
+								<input
+									value={edit.buKey}
+									oninput={(e) => (bankEdits[tx.id] = { ...edit, buKey: e.currentTarget.value })}
+									placeholder="BU"
+									aria-label="{t('settings.datevAccountBuKey')} {tx.partner_name}"
+									class="input-base input-valid w-14 px-2 py-1 text-xs font-mono tabular-nums"
+								/>
+							</td>
+							<td class="px-2 py-2 text-right whitespace-nowrap">
+								<button
+									type="button"
+									class="btn-secondary px-2 py-1 text-xs"
+									disabled={savingBankId === tx.id}
+									onclick={() => saveBankAccount(tx)}
+								>
+									{t('common.save')}
+								</button>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{/if}
 </Dialog>

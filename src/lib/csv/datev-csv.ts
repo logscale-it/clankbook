@@ -9,6 +9,12 @@
  * the first 14 columns (through Buchungstext).
  */
 
+import {
+  resolveDatevAccounts,
+  type DatevAccountDefaults,
+  type ResolvedDatevAccounts,
+} from "../datev/accounts";
+
 export interface DatevBooking {
   /** Gross booking amount in cents; rows with 0 are skipped (DATEV rejects zero postings).
    *  kind "bank": signed, > 0 inflow (Bank an Gegenkonto), < 0 outflow. */
@@ -24,6 +30,12 @@ export interface DatevBooking {
   kind: "revenue" | "expense" | "bank";
   /** kind "bank": line to/from the owner's private account (Privatentnahme / -einlage). */
   private?: boolean;
+  /** Optional explicit Konto override (e.g. Debitor 10801, Kreditor 70101, Bank 1200). */
+  account?: string;
+  /** Optional explicit Gegenkonto override (e.g. 4210 Miete, 4920 Vodafone, 70101 on bank line). */
+  contraAccount?: string;
+  /** Optional explicit BU-Schlüssel override (e.g. "9" for 19% Vorsteuer). */
+  buKey?: string;
 }
 
 export interface DatevExportOptions {
@@ -34,39 +46,9 @@ export interface DatevExportOptions {
   skr: "03" | "04";
   year: number;
   generatedAt: Date;
+  /** Optional per-company overrides for SKR default accounts (bank, receivables, payables, etc.). */
+  accountDefaults?: DatevAccountDefaults;
 }
-
-const ACCOUNTS: Record<
-  "03" | "04",
-  {
-    receivables: number;
-    payables: number;
-    bank: number;
-    privateOut: number;
-    privateIn: number;
-    expense: number;
-    revenue: Record<number, number>;
-  }
-> = {
-  "03": {
-    receivables: 1400,
-    payables: 1600,
-    bank: 1200,
-    privateOut: 1800,
-    privateIn: 1890,
-    expense: 4900,
-    revenue: { 19: 8400, 7: 8300, 0: 8120 },
-  },
-  "04": {
-    receivables: 1200,
-    payables: 3300,
-    bank: 1800,
-    privateOut: 2100,
-    privateIn: 2180,
-    expense: 6300,
-    revenue: { 19: 4400, 7: 4300, 0: 4120 },
-  },
-};
 
 /** BU-Schlüssel for input tax on non-automatic expense accounts. */
 const INPUT_TAX_BU: Record<number, string> = { 19: "9", 7: "8" };
@@ -204,19 +186,23 @@ const COLUMN_CAPTIONS = [
 
 function buildBankLine(
   b: DatevBooking,
-  accounts: (typeof ACCOUNTS)["03"],
+  accounts: ResolvedDatevAccounts,
 ): string {
   // Konto = bank: inflow debits it (S), outflow credits it (H). The other
-  // side clears the receivable/payable booked from the invoice, or is
-  // Privatentnahme / Privateinlage for the owner's private account.
+  // side clears the receivable/payable booked from the invoice, uses a
+  // matched rule/override, or is Privatentnahme / Privateinlage.
   const inflow = b.grossCents > 0;
-  const gegenkonto = b.private
-    ? inflow
-      ? accounts.privateIn
-      : accounts.privateOut
-    : inflow
-      ? accounts.receivables
-      : accounts.payables;
+  const konto = b.account || accounts.bank;
+  const gegenkonto =
+    b.contraAccount ||
+    (b.private
+      ? inflow
+        ? accounts.privateIn
+        : accounts.privateOut
+      : inflow
+        ? accounts.receivables
+        : accounts.payables);
+  const bu = b.buKey ?? "";
   return [
     centsToDe(Math.abs(b.grossCents)),
     quote(inflow ? "S" : "H"),
@@ -224,9 +210,9 @@ function buildBankLine(
     "",
     "",
     "",
-    String(accounts.bank),
-    String(gegenkonto),
-    "",
+    konto,
+    gegenkonto,
+    bu ? quote(bu) : "",
     toBelegdatum(b.date),
     quote(sanitizeDocumentNumber(b.documentNumber)),
     "",
@@ -237,18 +223,21 @@ function buildBankLine(
 
 function buildBookingLine(
   b: DatevBooking,
-  accounts: (typeof ACCOUNTS)["03"],
+  accounts: ResolvedDatevAccounts,
 ): string {
   if (b.kind === "bank") return buildBankLine(b, accounts);
-  // Revenue: debit receivables against the rate's Automatikkonto (no BU key
-  // allowed on automatic accounts). Expense: credit payables against the
-  // generic expense account with an explicit input-tax BU key.
+  // Revenue: debit receivables/Debitor against the rate's Automatikkonto (no BU key
+  // allowed on automatic accounts). Expense: credit payables/Kreditor against the
+  // expense account with an explicit input-tax BU key.
   const isRevenue = b.kind === "revenue";
-  const konto = isRevenue ? accounts.receivables : accounts.payables;
-  const gegenkonto = isRevenue
-    ? (accounts.revenue[b.taxRate] ?? accounts.revenue[0])
-    : accounts.expense;
-  const bu = isRevenue ? "" : (INPUT_TAX_BU[b.taxRate] ?? "");
+  const konto =
+    b.account || (isRevenue ? accounts.receivables : accounts.payables);
+  const gegenkonto =
+    b.contraAccount ||
+    (isRevenue
+      ? (accounts.revenue[b.taxRate] ?? accounts.revenue[0])
+      : accounts.expense);
+  const bu = b.buKey ?? (isRevenue ? "" : (INPUT_TAX_BU[b.taxRate] ?? ""));
   const fields = [
     centsToDe(b.grossCents), // 1 Umsatz
     quote(isRevenue ? "S" : "H"), // 2 Soll/Haben (side of Konto)
@@ -256,8 +245,8 @@ function buildBookingLine(
     "", // 4 Kurs
     "", // 5 Basis-Umsatz
     "", // 6 WKZ Basis-Umsatz
-    String(konto), // 7 Konto
-    String(gegenkonto), // 8 Gegenkonto
+    konto, // 7 Konto
+    gegenkonto, // 8 Gegenkonto
     bu ? quote(bu) : "", // 9 BU-Schlüssel
     toBelegdatum(b.date), // 10 Belegdatum TTMM
     quote(sanitizeDocumentNumber(b.documentNumber)), // 11 Belegfeld 1
@@ -276,7 +265,7 @@ export function generateDatevBuchungsstapel(
   bookings: DatevBooking[],
   opts: DatevExportOptions,
 ): string {
-  const accounts = ACCOUNTS[opts.skr];
+  const accounts = resolveDatevAccounts(opts.skr, opts.accountDefaults);
   const lines = [buildHeader(opts), COLUMN_CAPTIONS.map(quote).join(";")];
   for (const b of bookings) {
     if (b.grossCents === 0) continue;

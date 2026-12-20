@@ -3,8 +3,10 @@
 // SQLite file, and every other local query refuses (see getDb), so local and
 // cloud ids never mix.
 //
-// url and email live in localStorage, the session token in the OS keyring
-// (loadCloudToken() fills `token` before the first cloud() call).
+// url and email live in localStorage; the session secret lives in the OS keyring
+// on Desktop (loadCloudToken() fills `token` before the first cloud() call) and
+// in an HttpOnly; SameSite=Strict cookie (`__Host-cb_session`) in Web Mode —
+// never in JavaScript-readable localStorage.
 
 import { invoke } from "@tauri-apps/api/core";
 import type { Area } from "$lib/team";
@@ -16,7 +18,8 @@ import { isWeb } from "$lib/platform";
 
 const KEY = "clankbook.cloud";
 const LEGACY_KEY = "bookie.cloud";
-const WEB_TOKEN_KEY = "clankbook.web.token";
+const LEGACY_WEB_TOKEN_KEY = "clankbook.web.token";
+export const COOKIE_SESSION = "__cookie__";
 
 export type CloudSession = { url: string; token: string; email: string };
 
@@ -24,10 +27,57 @@ let token: string | null = null;
 /** Boot could not read the keyring: signed out although url/email are saved. */
 export let keyringError = false;
 
+function purgeLegacyWebToken(): void {
+  try {
+    localStorage.removeItem(LEGACY_WEB_TOKEN_KEY);
+  } catch {
+    // storage unavailable
+  }
+}
+
+function registrableDomain(host: string): string {
+  const h = host.toLowerCase();
+  if (h === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":")) return h;
+  const parts = h.split(".");
+  return parts.length >= 2 ? parts.slice(-2).join(".") : h;
+}
+
+function canUseCookieSession(apiUrl: string): boolean {
+  if (typeof window === "undefined") return false;
+  const loc = (window as { location?: Location }).location;
+  if (!loc || !loc.hostname) return true; // unit-test Web Mode stub (`window = {}`)
+  try {
+    const target = new URL(apiUrl);
+    if (loc.protocol && target.protocol !== loc.protocol) return false;
+    return registrableDomain(target.hostname) === registrableDomain(loc.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Auth headers + fetch credentials for an active CloudSession (Bearer on Desktop, HttpOnly cookie in Web Mode). */
+export function cloudAuthInit(s: CloudSession): {
+  headers: Record<string, string>;
+  credentials?: RequestCredentials;
+} {
+  if (s.token === COOKIE_SESSION) {
+    return {
+      headers: { "X-Clankbook-Session": "cookie" },
+      credentials: "include",
+    };
+  }
+  return {
+    headers: { Authorization: `Bearer ${s.token}` },
+  };
+}
+
 /** url/email of the last session (prefills the login form), even without a token. */
 export function savedAccount(): { url: string; email: string } | null {
   try {
-    return JSON.parse(getStorageItem(KEY, LEGACY_KEY) ?? "null");
+    const raw = JSON.parse(getStorageItem(KEY, LEGACY_KEY) ?? "null");
+    return raw && typeof raw.url === "string" && typeof raw.email === "string"
+      ? { url: raw.url, email: raw.email }
+      : null;
   } catch {
     return null;
   }
@@ -51,21 +101,17 @@ function decodeStoredToken(raw: string | null, expected?: { url: string; email: 
   return raw;
 }
 
-function readWebToken(expected?: { url: string; email: string }): string | null {
-  try {
-    return decodeStoredToken(localStorage.getItem(WEB_TOKEN_KEY), expected);
-  } catch {
-    return null;
-  }
-}
-
 export function cloud(): CloudSession | null {
   try {
     const s = JSON.parse(getStorageItem(KEY, LEGACY_KEY) ?? "null");
     if (!s || typeof s.url !== "string" || typeof s.email !== "string") return null;
-    // In Web Mode, always read from localStorage directly so sign-out or account
-    // switches in another tab take effect immediately instead of reusing a stale per-tab cache.
-    const t = isWeb() ? (readWebToken(s) ?? s?.token ?? null) : (token ?? s?.token ?? null);
+    if (isWeb()) {
+      // In Web Mode, session secret lives in an HttpOnly cookie (`s.cookie === true`)
+      // or in-memory fallback for cross-site self-hosted servers — never in localStorage.
+      const t = s.cookie === true ? COOKIE_SESSION : token;
+      return t ? { url: s.url, email: s.email, token: t } : null;
+    }
+    const t = token ?? s?.token ?? null;
     return t ? { url: s.url, email: s.email, token: t } : null;
   } catch {
     return null; // no localStorage (tests) = local mode
@@ -76,7 +122,7 @@ export function cloud(): CloudSession | null {
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (e: StorageEvent) => {
     if (!isWeb()) return;
-    if (e.key === KEY || e.key === LEGACY_KEY || e.key === WEB_TOKEN_KEY || e.key === null) {
+    if (e.key === KEY || e.key === LEGACY_KEY || e.key === LEGACY_WEB_TOKEN_KEY || e.key === null) {
       token = null;
       if (!cloud()) location.reload();
     }
@@ -85,19 +131,15 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 // Keyring unavailable (e.g. no Secret Service on Linux): the token stays in
 // memory only, so the session lasts until the app closes.
-// In Web Mode (no OS keyring), persist the bearer token bound to {url, email} in localStorage.
+// In Web Mode, tokens are never written to localStorage: same-site servers use
+// an HttpOnly cookie (`COOKIE_SESSION`), and cross-site custom servers stay in memory.
 async function storeToken(t: string | null, bind?: { url: string; email: string }): Promise<boolean> {
   token = t;
-  const serialized = t === null ? null : bind ? JSON.stringify({ url: bind.url, email: bind.email, token: t }) : t;
   if (isWeb()) {
-    try {
-      if (serialized === null) localStorage.removeItem(WEB_TOKEN_KEY);
-      else localStorage.setItem(WEB_TOKEN_KEY, serialized);
-      return true;
-    } catch {
-      return false;
-    }
+    purgeLegacyWebToken();
+    return true;
   }
+  const serialized = t === null ? null : bind ? JSON.stringify({ url: bind.url, email: bind.email, token: t }) : t;
   try {
     await invoke("set_cloud_token", { token: serialized });
     return true;
@@ -109,14 +151,19 @@ async function storeToken(t: string | null, bind?: { url: string; email: string 
 
 /** Persists a rotated session token returned after password or 2FA changes. */
 export async function rotateToken(nextToken: string | undefined): Promise<void> {
+  if (isWeb() && cloud()?.token === COOKIE_SESSION) {
+    // The server already rotated the HttpOnly cookie via Set-Cookie.
+    return;
+  }
   if (!nextToken || typeof nextToken !== "string") return;
   const cur = savedAccount();
   await storeToken(nextToken, cur ?? undefined);
 }
 
-/** Boot: loads the session token from the OS keyring (or web storage in browser); moves a legacy localStorage token there. */
+/** Boot: loads the session token from the OS keyring (or HttpOnly cookie marker in browser); purges any legacy localStorage token. */
 export async function loadCloudToken(): Promise<void> {
-  let s: { url: string; email: string; token?: string } | null;
+  if (isWeb()) purgeLegacyWebToken();
+  let s: { url: string; email: string; token?: string; cookie?: boolean } | null;
   try {
     s = JSON.parse(getStorageItem(KEY, LEGACY_KEY) ?? "null");
   } catch {
@@ -125,11 +172,12 @@ export async function loadCloudToken(): Promise<void> {
   if (!s) return;
   if (isWeb()) {
     if (s.token) {
-      if (await storeToken(s.token, { url: s.url, email: s.email }))
-        localStorage.setItem(KEY, JSON.stringify({ url: s.url, email: s.email }));
+      // Strip any legacy plaintext token from localStorage; keep in memory only for this tab.
+      token = s.token;
+      localStorage.setItem(KEY, JSON.stringify({ url: s.url, email: s.email }));
       return;
     }
-    token = readWebToken({ url: s.url, email: s.email });
+    token = s.cookie === true ? COOKIE_SESSION : null;
     return;
   }
   if (s.token) {
@@ -204,6 +252,7 @@ async function request<T>(
   method: string,
   body?: unknown,
   token?: string,
+  cookieOptIn = false,
 ): Promise<T> {
   // Session / company switch: stamps of the previous company must not leak into the next.
   // The local import rewrites company_settings: stamps loaded before it are stale.
@@ -213,12 +262,18 @@ async function request<T>(
     body = { ...body, expected_updated_at: expected };
   // A Blob/File goes as the raw body with its own type (e.g. a receipt), anything else as JSON.
   const raw = body instanceof Blob;
+  const useCookie = cookieOptIn || token === COOKIE_SESSION;
   let res: Response;
   try {
     res = await fetch(url + path, {
       method,
+      ...(useCookie ? { credentials: "include" as RequestCredentials } : {}),
       headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(useCookie
+          ? { "X-Clankbook-Session": "cookie" }
+          : token
+            ? { Authorization: `Bearer ${token}` }
+            : {}),
         ...(body === undefined ? {} : { "Content-Type": raw ? (body as Blob).type : "application/json" }),
       },
       body: body === undefined ? undefined : raw ? (body as Blob) : JSON.stringify(body),
@@ -303,18 +358,34 @@ export async function login(
   code?: string,
 ): Promise<"mfa" | void> {
   url = url.replace(/\/+$/, "");
-  let r = await request<{ token?: string; mfaToken?: string }>(
+  const cookieOptIn = isWeb() && canUseCookieSession(url);
+  let r = await request<{ token?: string; mfaToken?: string; cookie?: boolean }>(
     url,
     "/auth/login",
     "POST",
     { email, password },
+    undefined,
+    cookieOptIn,
   );
   if (r.mfaToken) {
     if (!code) return "mfa";
-    r = await request(url, "/auth/login/totp", "POST", {
-      mfaToken: r.mfaToken,
-      ...secondFactor(code),
-    });
+    r = await request(
+      url,
+      "/auth/login/totp",
+      "POST",
+      {
+        mfaToken: r.mfaToken,
+        ...secondFactor(code),
+      },
+      undefined,
+      cookieOptIn,
+    );
+  }
+  if (cookieOptIn && r.cookie === true) {
+    purgeLegacyWebToken();
+    token = COOKIE_SESSION;
+    localStorage.setItem(KEY, JSON.stringify({ url, email, cookie: true }));
+    return;
   }
   if (typeof r.token !== "string" || !r.token.trim()) {
     throw new CloudError(502, "invalid_response", "Server returned no session token");

@@ -112,8 +112,8 @@ async function attach(c: Cfg, id: number, r: Awaited<ReturnType<typeof receipt>>
 
 // --- tools ---
 
-const INVOICE = ["invoice_number", "invoice_date", "supplier_id", "net_cents", "tax_cents", "status", "paid_date", "notes"];
-const COMPANY = ["customer_number", "type", "name", "contact_name", "email", "phone", "website", "street", "postal_code", "city", "country_code", "vat_id"];
+const INVOICE = ["invoice_number", "invoice_date", "supplier_id", "net_cents", "tax_cents", "status", "paid_date", "notes", "datev_account", "datev_bu_key"];
+const COMPANY = ["customer_number", "type", "name", "contact_name", "email", "phone", "website", "street", "postal_code", "city", "country_code", "vat_id", "datev_account", "datev_bu_key"];
 const PROJECT = ["customer_id", "project_number", "name", "description", "status", "hourly_rate_cents", "budget_minutes", "budget_cents", "starts_on", "ends_on"];
 
 const pick = (keys: string[], a: Args) => Object.fromEntries(keys.filter((k) => k in a).map((k) => [k, a[k]]));
@@ -237,6 +237,8 @@ const TOOLS: { name: string; description: string; inputSchema: Args; run: (c: Cf
       status: { type: "string", enum: ["offen", "bezahlt"], description: "default offen" },
       paid_date: { ...day, description: "YYYY-MM-DD, only with status bezahlt (default: invoice_date)" },
       notes: str,
+      datev_account: { type: "string", description: "optional DATEV expense account number (4-9 digits, e.g. 4210, 4920)" },
+      datev_bu_key: { type: "string", description: "optional DATEV BU key (1-3 digits, e.g. 9 for 19% input VAT)" },
       file_path: { type: "string", description: "absolute path of a local pdf, png, jpg, webp or xml to attach" },
       allow_duplicate: { type: "boolean" },
     } },

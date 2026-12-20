@@ -546,7 +546,7 @@
 				</div>
 			{/if}
 		{/if}
-		{#if me && active}<ApiTokens {busy} {run} url={session.url} />{/if}
+		{#if me && active && active.role !== 'subcontractor' && active.paid}<ApiTokens {busy} {run} url={session.url} />{/if}
 		{#if me}<Security bind:me {busy} {run} />{/if}
 		<button class="btn-secondary" onclick={signOut} disabled={busy}>{t('cloudSettings.signOut')}</button>
 	{/if}

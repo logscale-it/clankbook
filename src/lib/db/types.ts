@@ -1,3 +1,23 @@
+import type {
+  DatevAccountCategory,
+  DatevDirection,
+} from "$lib/datev/accounts";
+
+export interface DatevAccount {
+  id: number;
+  company_id: number;
+  account_number: string;
+  name: string;
+  category: DatevAccountCategory;
+  bu_key: string;
+  match_pattern: string;
+  direction: DatevDirection;
+  notes: string;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Company {
   id: number;
   name: string;
@@ -31,6 +51,8 @@ export interface Customer {
   vat_id: string | null;
   website: string | null;
   type: string;
+  datev_account?: string | null;
+  datev_bu_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -179,6 +201,7 @@ export interface OrganizationSettings {
   datev_client_number: string;
   datev_skr: string;
   datev_private_accounts: string;
+  datev_default_accounts?: string;
   created_at: string;
   updated_at: string;
 }
@@ -241,6 +264,8 @@ export interface IncomingInvoice {
    */
   local_path: string | null;
   notes: string | null;
+  datev_account?: string | null;
+  datev_bu_key?: string | null;
   /**
    * Abfluss date (§ 11 EStG): the day the bill was paid. Non-NULL exactly
    * while status = 'bezahlt'; maintained by updateIncomingInvoiceStatus /

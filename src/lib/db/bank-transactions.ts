@@ -1,10 +1,65 @@
 import { api, cloud } from "$lib/cloud";
 import type { BankTransaction } from "$lib/csv/bank-csv";
-import { withTransaction } from "./connection";
+import { getDb, withTransaction } from "./connection";
+import { yearBounds } from "./dashboard";
 
 export interface ImportResult {
   imported: number;
   duplicates: number;
+}
+
+export interface StoredBankTransaction {
+  id: number;
+  booking_date: string;
+  value_date: string | null;
+  partner_name: string;
+  partner_iban: string | null;
+  type: string;
+  reference: string;
+  account_name: string;
+  amount_cents: number;
+  datev_account: string | null;
+  datev_bu_key: string | null;
+}
+
+export async function listBankTransactions(
+  companyId: number,
+  year: number,
+): Promise<StoredBankTransaction[]> {
+  if (cloud()) {
+    return api<StoredBankTransaction[]>(
+      `/api/bank-transactions?from=${year}-01-01&to=${year}-12-31`,
+    );
+  }
+  const db = await getDb();
+  return db.select<StoredBankTransaction[]>(
+    `SELECT id, booking_date, value_date, partner_name, partner_iban, type,
+            reference, account_name, amount_cents, datev_account, datev_bu_key
+     FROM bank_transactions
+     WHERE company_id = $1 AND booking_date >= $2 AND booking_date < $3
+     ORDER BY booking_date DESC, id DESC`,
+    [companyId, ...yearBounds(year)],
+  );
+}
+
+export async function updateBankTransactionAccount(
+  id: number,
+  data: { datev_account: string | null; datev_bu_key: string | null },
+): Promise<void> {
+  const account = data.datev_account?.trim() || null;
+  const buKey = data.datev_bu_key?.trim() || null;
+  if (cloud()) {
+    await api(`/api/bank-transactions/${id}`, "PATCH", {
+      datev_account: account,
+      datev_bu_key: buKey,
+    });
+    return;
+  }
+  const db = await getDb();
+  await db.execute(
+    "UPDATE bank_transactions SET datev_account = $1, datev_bu_key = $2 WHERE id = $3",
+    [account, buKey, id],
+  );
 }
 
 /** Inserts parsed statement lines; lines already imported (same import_key) are skipped. */

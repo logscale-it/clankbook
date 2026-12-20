@@ -3,7 +3,13 @@ import { getDb } from "./connection";
 import { yearBounds } from "./dashboard";
 import { createLogger } from "$lib/logger";
 import type { DatevBooking } from "$lib/csv/datev-csv";
-import { isIbanlessTransfer, privateNames } from "$lib/csv/bank-csv";
+import {
+  resolveBankAccounts,
+  resolveExpenseAccounts,
+  resolveRevenueAccount,
+  type DatevAccountRule,
+  type PartnerAccountInfo,
+} from "$lib/datev/accounts";
 
 const log = createLogger("datev");
 
@@ -11,6 +17,7 @@ interface RevenueRow {
   invoice_number: string;
   issue_date: string;
   partner: string;
+  customer_datev_account: string | null;
   tax_rate: number;
   net_cents: number;
 }
@@ -21,6 +28,10 @@ interface ExpenseRow {
   partner: string;
   net_cents: number;
   tax_cents: number;
+  notes: string | null;
+  datev_account: string | null;
+  datev_bu_key: string | null;
+  supplier_datev_account: string | null;
 }
 
 interface BankRow {
@@ -30,6 +41,8 @@ interface BankRow {
   type: string;
   reference: string;
   amount_cents: number;
+  datev_account?: string | null;
+  datev_bu_key?: string | null;
 }
 
 /** Imported bank line as signed booking, or null for a move between Spaces
@@ -40,11 +53,16 @@ interface BankRow {
 export function bankBooking(
   b: BankRow,
   privateAccounts: string,
+  rules?: readonly DatevAccountRule[],
+  customers?: readonly PartnerAccountInfo[],
 ): DatevBooking | null {
-  const isPrivate = privateNames(privateAccounts).includes(
-    b.partner_name.trim().toLowerCase(),
-  );
-  if (!isPrivate && isIbanlessTransfer(b)) return null;
+  const resolved = resolveBankAccounts({
+    ...b,
+    privateAccounts,
+    rules,
+    customers,
+  });
+  if (resolved.skip) return null;
   return {
     grossCents: b.amount_cents,
     taxRate: 0,
@@ -52,7 +70,9 @@ export function bankBooking(
     documentNumber: "",
     text: [b.partner_name, b.reference].filter(Boolean).join(" "),
     kind: "bank",
-    private: isPrivate,
+    private: resolved.private,
+    ...(resolved.contraAccount ? { contraAccount: resolved.contraAccount } : {}),
+    ...(resolved.buKey ? { buKey: resolved.buKey } : {}),
   };
 }
 
@@ -67,7 +87,8 @@ function normalizeRate(rate: number): number {
 /**
  * Booking source rows for the DATEV Buchungsstapel export: one row per
  * outgoing invoice and VAT rate (sent/paid only, same filter as the UStVA
- * report) plus one row per incoming invoice, all within the given year.
+ * report) plus one row per incoming invoice and imported bank transaction,
+ * all within the given year.
  */
 export async function getDatevBookingRows(
   companyId: number,
@@ -79,10 +100,27 @@ export async function getDatevBookingRows(
     );
   const db = await getDb();
 
+  const rules = await db.select<DatevAccountRule[]>(
+    `SELECT account_number, name, category, bu_key, match_pattern, direction, notes, active
+     FROM datev_accounts
+     WHERE company_id = $1
+     ORDER BY id`,
+    [companyId],
+  );
+
+  const partnerAccounts = await db.select<PartnerAccountInfo[]>(
+    `SELECT name, type, datev_account, datev_bu_key
+     FROM customers
+     WHERE company_id = $1 AND datev_account IS NOT NULL AND datev_account <> ''
+     ORDER BY id`,
+    [companyId],
+  );
+
   const revenueRows = await db.select<RevenueRow[]>(
     `SELECT i.invoice_number,
             i.issue_date,
             COALESCE(NULLIF(i.recipient_name, ''), c.name, '') AS partner,
+            c.datev_account AS customer_datev_account,
             ii.tax_rate,
             COALESCE(SUM(ii.line_total_net_cents), 0) AS net_cents
      FROM invoices i
@@ -101,7 +139,11 @@ export async function getDatevBookingRows(
             ii.invoice_date,
             COALESCE(c.name, '') AS partner,
             ii.net_cents,
-            ii.tax_cents
+            ii.tax_cents,
+            ii.notes,
+            ii.datev_account,
+            ii.datev_bu_key,
+            c.datev_account AS supplier_datev_account
      FROM incoming_invoices ii
      LEFT JOIN customers c ON c.id = ii.supplier_id
      WHERE ii.company_id = $1 AND ii.invoice_date >= $2 AND ii.invoice_date < $3
@@ -113,6 +155,11 @@ export async function getDatevBookingRows(
 
   for (const r of revenueRows) {
     const rate = normalizeRate(r.tax_rate);
+    const account = resolveRevenueAccount({
+      partner: r.partner,
+      customerAccount: r.customer_datev_account,
+      rules,
+    });
     bookings.push({
       grossCents: r.net_cents + Math.round((r.net_cents * r.tax_rate) / 100),
       taxRate: rate,
@@ -120,11 +167,20 @@ export async function getDatevBookingRows(
       documentNumber: r.invoice_number,
       text: r.partner,
       kind: "revenue",
+      ...(account ? { account } : {}),
     });
   }
 
   for (const e of expenseRows) {
     const derived = e.net_cents > 0 ? (e.tax_cents / e.net_cents) * 100 : 0;
+    const resolved = resolveExpenseAccounts({
+      partner: e.partner,
+      notes: e.notes,
+      invoiceAccount: e.datev_account,
+      invoiceBuKey: e.datev_bu_key,
+      supplierAccount: e.supplier_datev_account,
+      rules,
+    });
     bookings.push({
       grossCents: e.net_cents + e.tax_cents,
       taxRate: normalizeRate(derived),
@@ -132,11 +188,14 @@ export async function getDatevBookingRows(
       documentNumber: e.invoice_number ?? "",
       text: e.partner,
       kind: "expense",
+      ...(resolved.account ? { account: resolved.account } : {}),
+      ...(resolved.contraAccount ? { contraAccount: resolved.contraAccount } : {}),
+      ...(resolved.buKey ? { buKey: resolved.buKey } : {}),
     });
   }
 
   const bankRows = await db.select<BankRow[]>(
-    `SELECT booking_date, partner_name, partner_iban, type, reference, amount_cents
+    `SELECT booking_date, partner_name, partner_iban, type, reference, amount_cents, datev_account, datev_bu_key
      FROM bank_transactions
      WHERE company_id = $1 AND booking_date >= $2 AND booking_date < $3
      ORDER BY booking_date, id`,
@@ -146,7 +205,12 @@ export async function getDatevBookingRows(
     "SELECT datev_private_accounts FROM settings_organization WHERE id = 1",
   );
   for (const b of bankRows) {
-    const booking = bankBooking(b, org?.datev_private_accounts ?? "");
+    const booking = bankBooking(
+      b,
+      org?.datev_private_accounts ?? "",
+      rules,
+      partnerAccounts,
+    );
     if (booking) bookings.push(booking);
   }
 

@@ -18,6 +18,8 @@
 	import DisplayField from '../../common/DisplayField.svelte';
 	import FileUpload from '../../common/FileUpload.svelte';
 	import { listSuppliers } from '$lib/db/customers';
+	import { listDatevAccounts } from '$lib/db/datev-accounts';
+	import { isValidDatevAccount, isValidDatevBuKey } from '$lib/datev/accounts';
 	import { ensureCompanyId, initialForm, resolveSupplierId, storeInvoice as capture, type InvoiceForm } from '$lib/capture';
 	import {
 		listIncomingInvoices,
@@ -35,7 +37,7 @@
 	import { downloadFile as s3DownloadFile, deleteFile as s3DeleteFile } from '$lib/s3/client';
 	import { createLogger } from '$lib/logger';
 	import { cloud, CloudError } from '$lib/cloud';
-	import type { Customer } from '$lib/db/types';
+	import type { Customer, DatevAccount } from '$lib/db/types';
 	import EInvoicePreview from '../../common/EInvoicePreview.svelte';
 	import type { EInvoice } from '$lib/einvoice';
 	import SkeletonRows from '../../common/SkeletonRows.svelte';
@@ -55,6 +57,7 @@
 	let invoices = $state<IncomingInvoiceWithSupplier[]>([]);
 	let totalCount = $state(0);
 	let suppliers = $state<Customer[]>([]);
+	let datevAccounts = $state<DatevAccount[]>([]);
 	let search = $state('');
 	let statusFilter = $state('');
 	let loading = $state(true);
@@ -72,7 +75,28 @@
 	let bulkBusy = $state(false);
 	let bulkStatus = $state('');
 	const aiAvailable = cloud() !== null || aiConfig() !== null;
-	const cols = 'minmax(0,0.8fr) minmax(0,1.2fr) minmax(0,0.8fr) minmax(0,0.8fr) minmax(0,0.8fr) minmax(0,0.8fr) 9rem minmax(0,0.5fr) 88px';
+	const cols = 'minmax(0,0.8fr) minmax(0,1.15fr) minmax(0,0.75fr) minmax(0,0.75fr) minmax(0,0.7fr) minmax(0,0.75fr) minmax(0,0.65fr) 9rem minmax(0,0.5fr) 88px';
+
+	const formDatevAccError = $derived(
+		form.datevAccount?.trim() && !isValidDatevAccount(form.datevAccount)
+			? t('settings.datevAccountInvalid')
+			: ''
+	);
+	const formDatevBuError = $derived(
+		form.datevBuKey?.trim() && !isValidDatevBuKey(form.datevBuKey)
+			? t('settings.datevAccountBuInvalid')
+			: ''
+	);
+	const editDatevAccError = $derived(
+		editForm.datevAccount?.trim() && !isValidDatevAccount(editForm.datevAccount)
+			? t('settings.datevAccountInvalid')
+			: ''
+	);
+	const editDatevBuError = $derived(
+		editForm.datevBuKey?.trim() && !isValidDatevBuKey(editForm.datevBuKey)
+			? t('settings.datevAccountBuInvalid')
+			: ''
+	);
 
 	const pager = $derived<PagerState>(parsePager(page.url.searchParams));
 	const pageCount = $derived(totalPages(totalCount, pager.size));
@@ -158,13 +182,15 @@
 		loading = true;
 		const companyId = await ensureCompanyId();
 		const offset = (pageNum - 1) * size;
-		const [invoicesResult, suppliersResult] = await Promise.all([
+		const [invoicesResult, suppliersResult, accountsResult] = await Promise.all([
 			listIncomingInvoices(companyId, { limit: size, offset }),
-			listSuppliers(companyId)
+			listSuppliers(companyId),
+			listDatevAccounts(companyId).catch(() => [])
 		]);
 		invoices = invoicesResult.rows;
 		totalCount = invoicesResult.totalCount;
 		suppliers = suppliersResult;
+		datevAccounts = accountsResult;
 		loading = false;
 	}
 
@@ -275,7 +301,9 @@
 			invoiceDate: inv.invoice_date,
 			netAmount: String(inv.net_cents / 100),
 			taxAmount: String(inv.tax_cents / 100),
-			notes: inv.notes ?? ''
+			notes: inv.notes ?? '',
+			datevAccount: inv.datev_account ?? '',
+			datevBuKey: inv.datev_bu_key ?? ''
 		};
 	}
 
@@ -305,7 +333,9 @@
 			invoice_date: editForm.invoiceDate,
 			net_cents: Math.round(net * 100),
 			tax_cents: Math.round((parseFloat(editForm.taxAmount) || 0) * 100),
-			notes: editForm.notes.trim() || null
+			notes: editForm.notes.trim() || null,
+			datev_account: editForm.datevAccount?.trim() || null,
+			datev_bu_key: editForm.datevBuKey?.trim() || null
 		});
 
 		cancelEdit();
@@ -462,6 +492,11 @@
 			<option value={name}></option>
 		{/each}
 	</datalist>
+	<datalist id="incoming-datev-accounts">
+		{#each datevAccounts as a (a.id)}
+			<option value={a.account_number}>{a.account_number} – {a.name}</option>
+		{/each}
+	</datalist>
 
 	<header class="flex flex-wrap items-start justify-between gap-3">
 		<div>
@@ -516,6 +551,8 @@
 					/>
 				</div>
 			{/if}
+			<TextInput bind:value={form.datevAccount} label={t('incomingInvoices.datevAccount')} placeholder={t('incomingInvoices.datevAccountPlaceholder')} list="incoming-datev-accounts" error={formDatevAccError} />
+			<TextInput bind:value={form.datevBuKey} label={t('incomingInvoices.datevBuKey')} placeholder={t('incomingInvoices.datevBuKeyPlaceholder')} error={formDatevBuError} />
 			<div class="md:col-span-2">
 				<TextInput bind:value={form.notes} label={t('common.notes')} placeholder={t('incomingInvoices.optionalNotes')} />
 			</div>
@@ -534,7 +571,7 @@
 			<button
 				type="button"
 				onclick={addInvoice}
-				disabled={saving || aiBusy || !form.invoiceDate || !form.netAmount}
+				disabled={saving || aiBusy || !form.invoiceDate || !form.netAmount || !!formDatevAccError || !!formDatevBuError}
 				class="btn-primary"
 			>
 				{saving ? t('common.saving') : t('incomingInvoices.saveInvoice')}
@@ -618,6 +655,7 @@
 				<div class="px-3 py-2 text-right">{t('incomingInvoices.net')}</div>
 				<div class="px-3 py-2 text-right">{t('incomingInvoices.vat')}</div>
 				<div class="px-3 py-2 text-right">{t('incomingInvoices.gross')}</div>
+				<div class="px-3 py-2">DATEV</div>
 				<div class="px-3 py-2">{t('common.status')}</div>
 				<div class="px-3 py-2">{t('incomingInvoices.file')}</div>
 				<div class="px-3 py-2 text-right">{t('common.action')}</div>
@@ -658,10 +696,14 @@
 								<div class="px-3 py-2"><input bind:value={editForm.netAmount} aria-label={t('incomingInvoices.netAmount')} class="input-base input-valid rounded-lg px-2 py-1 text-right tabular-nums" /></div>
 								<div class="px-3 py-2"><input bind:value={editForm.taxAmount} aria-label={t('incomingInvoices.taxAmount')} class="input-base input-valid rounded-lg px-2 py-1 text-right tabular-nums" /></div>
 								<div class="px-3 py-2 text-right text-xs tabular-nums text-zinc-500">{editGrossAmount()} €</div>
+								<div class="flex gap-1 px-2 py-2">
+									<input bind:value={editForm.datevAccount} aria-label={t('incomingInvoices.datevAccount')} list="incoming-datev-accounts" title={editDatevAccError} aria-invalid={editDatevAccError ? 'true' : undefined} placeholder="4900" class="input-base w-16 rounded-lg px-1.5 py-1 text-xs tabular-nums {editDatevAccError ? 'input-error' : 'input-valid'}" />
+									<input bind:value={editForm.datevBuKey} aria-label={t('incomingInvoices.datevBuKey')} title={editDatevBuError} aria-invalid={editDatevBuError ? 'true' : undefined} placeholder="BU" class="input-base w-10 rounded-lg px-1.5 py-1 text-xs tabular-nums {editDatevBuError ? 'input-error' : 'input-valid'}" />
+								</div>
 								<div class="px-3 py-2"></div>
 								<div class="px-3 py-2"></div>
 								<div class="flex justify-end gap-2 px-3 py-2 text-xs">
-									<button type="button" onclick={saveEdit} class="btn-primary px-2.5 py-1 text-xs" disabled={saving}>{t('common.save')}</button>
+									<button type="button" onclick={saveEdit} class="btn-primary px-2.5 py-1 text-xs" disabled={saving || !!editDatevAccError || !!editDatevBuError}>{t('common.save')}</button>
 									<button type="button" onclick={cancelEdit} class="btn-secondary px-2.5 py-1 text-xs">{t('common.cancel')}</button>
 								</div>
 							{:else}
@@ -671,6 +713,13 @@
 								<div class="truncate px-3 py-2 text-right tabular-nums">{formatCurrency(inv.net_cents / 100)}</div>
 								<div class="truncate px-3 py-2 text-right tabular-nums text-zinc-500 dark:text-zinc-400">{formatCurrency(inv.tax_cents / 100)}</div>
 								<div class="truncate px-3 py-2 text-right font-medium tabular-nums text-zinc-900 dark:text-zinc-100">{formatCurrency(inv.gross_cents / 100)}</div>
+								<div class="truncate px-3 py-2 font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
+									{#if inv.datev_account}
+										{inv.datev_account}{#if inv.datev_bu_key} <span class="text-zinc-400">({inv.datev_bu_key})</span>{/if}
+									{:else}
+										—
+									{/if}
+								</div>
 								<div class="px-3 py-2">
 									<select
 										value={inv.status}

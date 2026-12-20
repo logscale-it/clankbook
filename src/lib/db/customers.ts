@@ -19,6 +19,8 @@ const ALLOWED_COLUMNS = [
   "vat_id",
   "website",
   "type",
+  "datev_account",
+  "datev_bu_key",
 ] as const;
 
 const remote = resource<Customer>("customers");
@@ -67,8 +69,8 @@ export async function createCustomer(data: CreateCustomer): Promise<number> {
   if (cloud()) return remote.create(data);
   const db = await getDb();
   const result = await db.execute(
-    `INSERT INTO customers (company_id, customer_number, name, contact_name, email, phone, street, postal_code, city, country_code, vat_id, website, type)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    `INSERT INTO customers (company_id, customer_number, name, contact_name, email, phone, street, postal_code, city, country_code, vat_id, website, type, datev_account, datev_bu_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       data.company_id,
       data.customer_number,
@@ -83,6 +85,8 @@ export async function createCustomer(data: CreateCustomer): Promise<number> {
       data.vat_id,
       data.website,
       data.type,
+      data.datev_account ?? null,
+      data.datev_bu_key ?? null,
     ],
   );
   return result.lastInsertId!;

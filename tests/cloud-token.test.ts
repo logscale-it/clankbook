@@ -21,9 +21,17 @@ afterAll(() => Object.assign(globalThis, saved));
   removeItem: (k: string) => void store.delete(k),
 };
 const seen: (string | null)[] = [];
+const seenCookieHeaders: (string | null)[] = [];
+const seenCredentials: (RequestCredentials | undefined)[] = [];
 globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
-  seen.push(new Headers(init.headers).get("Authorization"));
-  if (url.endsWith("/auth/login")) return Response.json({ token: "fresh" });
+  const hdrs = new Headers(init.headers);
+  seen.push(hdrs.get("Authorization"));
+  seenCookieHeaders.push(hdrs.get("X-Clankbook-Session"));
+  seenCredentials.push(init.credentials);
+  if (url.endsWith("/auth/login")) {
+    if (hdrs.get("X-Clankbook-Session") === "cookie") return Response.json({ cookie: true });
+    return Response.json({ token: "fresh" });
+  }
   if (url.endsWith("/api/me")) return Response.json({ error: "unauthorized" }, { status: 401 });
   return Response.json({ ok: true });
 }) as typeof fetch;
@@ -86,21 +94,30 @@ test("unreadable keyring on boot: signed out, flagged, account kept for the logi
   expect(cloudLib.savedAccount()).toEqual({ url: "http://s", email: "e" });
 });
 
-test("web mode: persists token in localStorage without calling OS keyring", async () => {
+test("web mode: uses HttpOnly cookie session, never writes bearer token to localStorage, and purges legacy web tokens", async () => {
   const prevWindow = (globalThis as any).window;
   (globalThis as any).window = {}; // no __TAURI_INTERNALS__ -> Web Mode
   keyring.broken = true; // prove keyring is never touched in Web Mode
   keyring.token = null;
   store.clear();
+  // Seed a legacy plaintext web token to prove boot/login purges it.
+  store.set("clankbook.web.token", JSON.stringify({ url: "http://web.test", email: "web@clankbook.app", token: "legacy-secret" }));
   try {
     await login("http://web.test/", "web@clankbook.app", "pw");
-    expect(JSON.parse(store.get("clankbook.web.token")!)).toEqual({ url: "http://web.test", email: "web@clankbook.app", token: "fresh" });
-    expect(stored()).toEqual({ url: "http://web.test", email: "web@clankbook.app" });
-    expect(cloud()).toEqual({ url: "http://web.test", email: "web@clankbook.app", token: "fresh" });
+    expect(store.has("clankbook.web.token")).toBe(false);
+    expect(stored()).toEqual({ url: "http://web.test", email: "web@clankbook.app", cookie: true });
+    expect((stored() as any).token).toBeUndefined();
+    expect(cloud()).toEqual({ url: "http://web.test", email: "web@clankbook.app", token: cloudLib.COOKIE_SESSION });
 
-    // Simulate reload: clear in-memory token by signing out? No, reload keeps localStorage:
+    await api("/api/x");
+    expect(seen.at(-1)).toBeNull();
+    expect(seenCookieHeaders.at(-1)).toBe("cookie");
+    expect(seenCredentials.at(-1)).toBe("include");
+
+    // Simulate reload: non-secret cookie marker in localStorage restores cookie mode without OS keyring.
     await loadCloudToken();
-    expect(cloud()).toEqual({ url: "http://web.test", email: "web@clankbook.app", token: "fresh" });
+    expect(cloud()).toEqual({ url: "http://web.test", email: "web@clankbook.app", token: cloudLib.COOKIE_SESSION });
+    expect(store.has("clankbook.web.token")).toBe(false);
 
     await logout();
     expect(store.has("clankbook.web.token")).toBe(false);

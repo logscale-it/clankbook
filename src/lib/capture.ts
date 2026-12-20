@@ -21,6 +21,8 @@ export type InvoiceForm = {
   netAmount: string;
   taxAmount: string;
   notes: string;
+  datevAccount: string;
+  datevBuKey: string;
 };
 
 export const initialForm = (): InvoiceForm => ({
@@ -30,6 +32,8 @@ export const initialForm = (): InvoiceForm => ({
   netAmount: "",
   taxAmount: "0",
   notes: "",
+  datevAccount: "",
+  datevBuKey: "",
 });
 
 export async function ensureCompanyId(): Promise<number> {
@@ -165,6 +169,8 @@ export async function storeInvoice(
     s3_key: s3Key,
     local_path: localPath,
     notes: f.notes.trim() || null,
+    datev_account: f.datevAccount?.trim() || null,
+    datev_bu_key: f.datevBuKey?.trim() || null,
   });
 
   let attached = !!(s3Key || localPath);

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { api, cloud, CloudError, resource } from "$lib/cloud";
+import { api, cloud, cloudAuthInit, CloudError, resource } from "$lib/cloud";
 import { isWeb } from "$lib/platform";
 import { t, tp } from "$lib/i18n";
 import { getDb, safeFields } from "./connection";
@@ -35,6 +35,8 @@ const ALLOWED_COLUMNS = [
   "s3_key",
   "local_path",
   "notes",
+  "datev_account",
+  "datev_bu_key",
 ] as const;
 
 // Cloud: the server owns company_id, gross, paid_date and the receipt key
@@ -47,6 +49,8 @@ const CLOUD_FIELDS = [
   "tax_cents",
   "status",
   "notes",
+  "datev_account",
+  "datev_bu_key",
 ] as const;
 const remote = resource<IncomingInvoiceWithSupplier>("incoming-invoices");
 const toRemote = (data: object) =>
@@ -76,7 +80,7 @@ export async function listIncomingInvoices(
     `SELECT ii.id, ii.company_id, ii.supplier_id, ii.invoice_number, ii.invoice_date,
 		        ii.net_cents, ii.tax_cents, ii.gross_cents, ii.status,
 		        ii.file_name, ii.file_type, ii.s3_key, ii.local_path,
-		        ii.notes, ii.paid_date, ii.created_at, ii.updated_at,
+		        ii.notes, ii.datev_account, ii.datev_bu_key, ii.paid_date, ii.created_at, ii.updated_at,
 		        c.name as supplier_name, COUNT(*) OVER() AS _total_count
 		 FROM incoming_invoices ii
 		 LEFT JOIN customers c ON ii.supplier_id = c.id
@@ -129,8 +133,8 @@ export async function createIncomingInvoice(
   const result = await db.execute(
     `INSERT INTO incoming_invoices (company_id, supplier_id, invoice_number, invoice_date,
 		  net_cents, tax_cents, gross_cents,
-		  status, file_name, file_type, s3_key, local_path, notes, paid_date)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		  status, file_name, file_type, s3_key, local_path, notes, datev_account, datev_bu_key, paid_date)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [
       data.company_id,
       data.supplier_id,
@@ -145,6 +149,8 @@ export async function createIncomingInvoice(
       data.s3_key,
       data.local_path,
       data.notes,
+      data.datev_account ?? null,
+      data.datev_bu_key ?? null,
       paidDate,
     ],
   );
@@ -319,10 +325,12 @@ export async function uploadReceipt(id: number, file: File): Promise<void> {
   if (isWeb()) {
     const s = cloud();
     if (!s) throw new Error("Not signed in to Clankbook Cloud");
+    const auth = cloudAuthInit(s);
     const res = await fetch(`${s.url}/api/incoming-invoices/${id}/receipt/file`, {
       method: "PUT",
+      ...(auth.credentials ? { credentials: auth.credentials } : {}),
       headers: {
-        Authorization: `Bearer ${s.token}`,
+        ...auth.headers,
         "Content-Type": file.type || "application/octet-stream",
         "X-File-Name": encodeURIComponent(file.name),
       },
@@ -361,8 +369,10 @@ export async function downloadReceipt(id: number): Promise<Uint8Array> {
   if (isWeb()) {
     const s = cloud();
     if (!s) throw new Error("Not signed in to Clankbook Cloud");
+    const auth = cloudAuthInit(s);
     const res = await fetch(`${s.url}/api/incoming-invoices/${id}/receipt/file`, {
-      headers: { Authorization: `Bearer ${s.token}` },
+      ...(auth.credentials ? { credentials: auth.credentials } : {}),
+      headers: auth.headers,
     });
     if (!res.ok) throw new Error(tp("dbErrors.receiptDownloadFailed", { status: res.status }));
     return new Uint8Array(await res.arrayBuffer());
