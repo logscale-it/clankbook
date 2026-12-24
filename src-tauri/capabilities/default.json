@@ -11,9 +11,9 @@
     "dialog:allow-open",
     "dialog:allow-save",
     {
-      "$comment": "Stripe Checkout/portal (einstellungen/cloud) and customer websites (unternehmen).",
+      "$comment": "Stripe Checkout/portal (einstellungen/cloud), customer websites (unternehmen), and support links (einstellungen/support).",
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://*" }, { "url": "http://*" }]
+      "allow": [{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }]
     },
     "process:allow-restart",
     "sql:allow-execute",

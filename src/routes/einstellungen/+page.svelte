@@ -25,7 +25,8 @@
 					{ href: '/einstellungen/diagnose', label: t('settings.diagnose'), hint: t('settingsHub.diagnoseHint') },
 					{ href: '/einstellungen/updates', label: t('settingsHub.updates'), hint: t('settingsHub.updatesHint') }
 				]
-			: [])
+			: []),
+		{ href: '/einstellungen/support', label: t('settings.support'), hint: t('settingsHub.supportHint') }
 	];
 </script>
 

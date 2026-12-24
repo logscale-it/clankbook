@@ -33,7 +33,8 @@
 				]
 			: []),
 		{ get label() { return cloud() ? t('settingsHub.account') : t('settingsHub.cloud'); }, href: '/einstellungen/cloud' },
-		...(cloud() ? [{ get label() { return t('settingsHub.team'); }, href: '/einstellungen/team' }] : [])
+		...(cloud() ? [{ get label() { return t('settingsHub.team'); }, href: '/einstellungen/team' }] : []),
+		{ get label() { return t('settings.support'); }, href: '/einstellungen/support' }
 	];
 
 	// Grant-gated subpages opened by URL while their tab is hidden: notice instead of a page of 403s.
