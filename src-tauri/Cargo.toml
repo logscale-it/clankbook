@@ -1,6 +1,6 @@
 [package]
 name = "clankbook"
-version = "0.2.3"
+version = "0.2.4"
 description = "A Tauri App"
 authors = ["Ranel Karimov"]
 edition = "2021"
