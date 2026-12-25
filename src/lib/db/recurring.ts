@@ -1,14 +1,27 @@
 import { api, cloud } from "$lib/cloud";
 import { getDb } from "./connection";
-import { createInvoice, getInvoiceById } from "./invoices";
+import {
+  createInvoice,
+  getInvoiceById,
+  updateInvoiceStatus,
+} from "./invoices";
 import { createInvoiceItem, listByInvoice } from "./invoice-items";
+import { getCustomerById } from "./customers";
+import { getCompanyById } from "./companies";
 import {
   createIncomingInvoice,
   getIncomingInvoiceById,
 } from "./incoming-invoices";
-import { getInvoiceSettings, saveInvoiceSettings } from "./settings";
+import {
+  getInvoiceSettings,
+  getOrganizationSettings,
+  saveInvoiceSettings,
+} from "./settings";
 import { generateInvoiceNumber } from "../invoice-number";
 import { advance, addDays, type Frequency } from "../recurrence";
+import { sendInvoiceMail, smtpConfig } from "$lib/mail";
+import { translationsFor, type Locale } from "$lib/i18n";
+import type { LegalCountry } from "$lib/legal";
 import type { RecurringEntry } from "./types";
 
 // The `payload` JSON for a schedule is the snapshot of an existing entry's
@@ -30,6 +43,8 @@ export type NewRecurring = {
   interval_count: number;
   next_run_date: string;
   end_date: string | null;
+  auto_send?: number;
+  send_to?: string | null;
   payload: InvoicePayload | IncomingPayload;
 };
 
@@ -42,8 +57,8 @@ export async function createRecurring(data: NewRecurring): Promise<number> {
   const db = await getDb();
   const result = await db.execute(
     `INSERT INTO recurring_entries
-       (company_id, kind, label, frequency, interval_count, next_run_date, end_date, payload)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+       (company_id, kind, label, frequency, interval_count, next_run_date, end_date, auto_send, send_to, payload)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       data.company_id,
       data.kind,
@@ -52,6 +67,8 @@ export async function createRecurring(data: NewRecurring): Promise<number> {
       data.interval_count,
       data.next_run_date,
       data.end_date,
+      data.auto_send ? 1 : 0,
+      data.send_to?.trim() || null,
       JSON.stringify(data.payload),
     ],
   );
@@ -65,6 +82,8 @@ const EDITABLE = [
   "next_run_date",
   "end_date",
   "active",
+  "auto_send",
+  "send_to",
 ] as const;
 export type RecurringPatch = Partial<
   Pick<RecurringEntry, (typeof EDITABLE)[number]>
@@ -201,19 +220,20 @@ const MAX_CATCHUP = 120;
 async function materialiseInvoice(
   payload: InvoicePayload,
   runDate: string,
-): Promise<void> {
+): Promise<number> {
   const settings = await getInvoiceSettings();
   const number = generateInvoiceNumber(
     settings.invoice_number_format,
     settings.invoice_number_incrementor,
   );
+  const dueDate = addDays(runDate, settings.days_till_due);
   const invoiceId = await createInvoice({
     ...(payload.invoice as Record<string, never>),
     invoice_number: number,
     status: "draft",
     issue_date: runDate,
     delivery_date: runDate,
-    due_date: addDays(runDate, settings.days_till_due),
+    due_date: dueDate,
     s3_key: null,
   } as Parameters<typeof createInvoice>[0]);
   for (const item of payload.items) {
@@ -226,6 +246,138 @@ async function materialiseInvoice(
     ...settings,
     invoice_number_incrementor: settings.invoice_number_incrementor + 1,
   });
+  return invoiceId;
+}
+
+const formatAddr = (
+  street?: string | null,
+  postalCode?: string | null,
+  city?: string | null,
+) =>
+  [street, [postalCode, city].filter(Boolean).join(" ")]
+    .filter(Boolean)
+    .join(", ");
+
+async function tryAutoSendLocalInvoice(
+  invoiceId: number,
+  sendToOverride: string | null | undefined,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const cfg = smtpConfig();
+  if (!cfg) return { ok: false, error: "smtp_not_configured" };
+  const inv = await getInvoiceById(invoiceId);
+  if (!inv) return { ok: false, error: "invoice_not_found" };
+  const customer = await getCustomerById(inv.customer_id);
+  const to = (sendToOverride?.trim() || customer?.email?.trim() || "");
+  if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    return { ok: false, error: "missing_recipient_email" };
+  }
+  const { rows: items } = await listByInvoice(invoiceId);
+  const [company, org, invSettings] = await Promise.all([
+    getCompanyById(inv.company_id),
+    getOrganizationSettings(),
+    getInvoiceSettings(),
+  ]);
+  const issuerName =
+    inv.issuer_name || company?.legal_name || org.name || company?.name || "";
+  const issuerAddress =
+    formatAddr(
+      inv.issuer_street ?? company?.street,
+      inv.issuer_postal_code ?? company?.postal_code,
+      inv.issuer_city ?? company?.city,
+    ) ||
+    formatAddr(org.street, org.postal_code, org.city) ||
+    org.address;
+  const recipientAddress = formatAddr(
+    inv.recipient_street ?? customer?.street,
+    inv.recipient_postal_code ?? customer?.postal_code,
+    inv.recipient_city ?? customer?.city,
+  );
+
+  // Group VAT totals by tax rate.
+  const byRate = new Map<number, { net: number; tax: number }>();
+  for (const it of items) {
+    const entry = byRate.get(it.tax_rate) ?? { net: 0, tax: 0 };
+    entry.net += it.line_total_net_cents;
+    entry.tax += (it.line_total_net_cents * it.tax_rate) / 100;
+    byRate.set(it.tax_rate, entry);
+  }
+  const taxGroups = [...byRate.entries()].map(([rate, g]) => ({
+    label: `USt. ${rate}%`,
+    rate,
+    netAmountCents: g.net,
+    amountCents: Math.round(g.tax),
+  }));
+
+  const pdfData = {
+    language: (inv.language || org.default_locale || "de") as Locale,
+    legalCountry: (inv.legal_country_code ||
+      org.default_legal_country ||
+      "DE") as LegalCountry,
+    issuerName,
+    issuerAddress,
+    issuerTaxNumber: inv.issuer_tax_number || company?.tax_number || org.registering_id,
+    issuerVatId: inv.issuer_vat_id || company?.vat_id || org.vatin,
+    issuerBankAccountHolder:
+      inv.issuer_bank_account_holder ||
+      company?.bank_account_holder ||
+      org.bank_account_holder ||
+      org.name,
+    issuerBankName: inv.issuer_bank_name || company?.bank_name || org.bank_name,
+    issuerBankIban: inv.issuer_bank_iban || company?.bank_iban || org.bank_iban,
+    issuerBankBic: inv.issuer_bank_bic || company?.bank_bic || "",
+    issuerEmail: org.email,
+    issuerWebsite: org.website,
+    issuerPhone: org.phone_number,
+    logoDataUrl: invSettings.company_logo_data_url,
+    recipientName: inv.recipient_name || customer?.name || "",
+    recipientAddress,
+    invoiceNumber: inv.invoice_number,
+    issueDate: inv.issue_date,
+    dueDate: inv.due_date || "",
+    deliveryDate: inv.delivery_date || inv.issue_date,
+    overdueCharge: inv.due_surcharge || 0,
+    servicePeriodStart: inv.service_period_start || "",
+    servicePeriodEnd: inv.service_period_end || "",
+    currency: inv.currency || "EUR",
+    notes: inv.notes || "",
+    items: items.map((it, idx) => ({
+      position: it.position || idx + 1,
+      description: it.description,
+      quantity: it.quantity,
+      unit: it.unit || "Stk",
+      unitPriceNetCents: it.unit_price_net_cents,
+      taxRate: it.tax_rate,
+      lineTotalNetCents: it.line_total_net_cents,
+    })),
+    subtotalCents: inv.net_cents,
+    taxGroups,
+    totalCents: inv.gross_cents,
+    showClankbookFooter: invSettings.show_clankbook_footer !== 0,
+  };
+
+  try {
+    const { createInvoicePdf } = await import("$lib/pdf/invoice-pdf-writer");
+    const pdf = await createInvoicePdf(pdfData);
+    const tr = (translationsFor(pdfData.language) ?? translationsFor("de")).invoiceForm;
+    const fill = (s: string) =>
+      s
+        .replaceAll("{number}", inv.invoice_number)
+        .replaceAll("{company}", issuerName);
+    await sendInvoiceMail(invoiceId, {
+      to,
+      subject: fill(tr.mailSubjectDefault),
+      text: fill(tr.mailTextDefault),
+      fileName: `Rechnung-${inv.invoice_number.replace(/[^a-zA-Z0-9\-_]/g, "-")}`,
+      pdf,
+    });
+    await updateInvoiceStatus(invoiceId, "draft", "sent");
+    return { ok: true };
+  } catch (e) {
+    return {
+      ok: false,
+      error: (e instanceof Error ? e.message : String(e)).slice(0, 240),
+    };
+  }
 }
 
 async function materialiseIncoming(
@@ -265,13 +417,23 @@ export async function runDueRecurring(
     let next = r.next_run_date;
     let last = r.last_run_date;
     let guard = 0;
+    let sendStatus: string | null = r.last_send_status ?? null;
+    let sendError: string | null = r.last_send_error ?? null;
     while (
       next <= today &&
       (!r.end_date || next <= r.end_date) &&
       guard < MAX_CATCHUP
     ) {
       if (r.kind === "invoice") {
-        await materialiseInvoice(JSON.parse(r.payload) as InvoicePayload, next);
+        const invoiceId = await materialiseInvoice(
+          JSON.parse(r.payload) as InvoicePayload,
+          next,
+        );
+        if (Number(r.auto_send) === 1) {
+          const outcome = await tryAutoSendLocalInvoice(invoiceId, r.send_to);
+          sendStatus = outcome.ok ? "sent" : "failed";
+          sendError = outcome.ok ? null : outcome.error;
+        }
       } else {
         await materialiseIncoming(
           JSON.parse(r.payload) as IncomingPayload,
@@ -286,9 +448,10 @@ export async function runDueRecurring(
     const exhausted = r.end_date != null && next > r.end_date;
     await db.execute(
       `UPDATE recurring_entries
-       SET next_run_date = $1, last_run_date = $2, active = $3, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4`,
-      [next, last, exhausted ? 0 : 1, r.id],
+       SET next_run_date = $1, last_run_date = $2, active = $3,
+           last_send_status = $4, last_send_error = $5, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $6`,
+      [next, last, exhausted ? 0 : 1, sendStatus, sendError, r.id],
     );
   }
   return generated;

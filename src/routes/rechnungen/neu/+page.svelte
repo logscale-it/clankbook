@@ -14,6 +14,8 @@
 
 	let lastCreatedInvoiceId = $state<number | null>(null);
 	let recurring = $state(false);
+	let recurringAutoSend = $state(false);
+	let recurringSendTo = $state('');
 
 	// Cloud: draft from approved time entries (server picks and prices them).
 	let customers = $state<Customer[]>([]);
@@ -137,6 +139,8 @@
 				interval_count: 1,
 				next_run_date: advance(data.issueDate, 'monthly', 1),
 				end_date: null,
+				auto_send: recurringAutoSend ? 1 : 0,
+				send_to: recurringAutoSend && recurringSendTo.trim() ? recurringSendTo.trim() : null,
 				payload: snap.payload
 			});
 		}
@@ -195,10 +199,35 @@
 		</details>
 	{/if}
 
-	<label class="flex w-fit items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
-		<input type="checkbox" bind:checked={recurring} class="h-4 w-4 rounded border-zinc-300 accent-accent-600" />
-		{t('common.recurringMonthly')}
-	</label>
+	<div class="space-y-2.5">
+		<label class="flex w-fit items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+			<input type="checkbox" bind:checked={recurring} class="h-4 w-4 rounded border-zinc-300 accent-accent-600" />
+			{t('common.recurringMonthly')}
+		</label>
+		{#if recurring}
+			<div class="ml-6 space-y-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-700/70 dark:bg-zinc-900/40">
+				<label class="flex w-fit cursor-pointer items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
+					<input type="checkbox" bind:checked={recurringAutoSend} class="h-4 w-4 rounded border-zinc-300 accent-accent-600" />
+					{t('recurring.autoSend')}
+				</label>
+				{#if recurringAutoSend}
+					<div class="max-w-sm space-y-1">
+						<label for="recurring-send-to" class="label">{t('recurring.sendToOverride')}</label>
+						<input
+							id="recurring-send-to"
+							type="email"
+							bind:value={recurringSendTo}
+							placeholder={t('recurring.sendToPlaceholder')}
+							class="input-base input-valid"
+						/>
+					</div>
+					<p class="text-xs text-zinc-500 dark:text-zinc-400">
+						{cloud() ? t('recurring.autoSendHintCloud') : t('recurring.autoSendHintLocal')}
+					</p>
+				{/if}
+			</div>
+		{/if}
+	</div>
 
 	<InvoiceForm
 		mode="create"

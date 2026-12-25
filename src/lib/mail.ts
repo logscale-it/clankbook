@@ -72,22 +72,72 @@ export type InvoiceMail = {
   xml?: Uint8Array;
 };
 
+export type CloudSmtpSettings = {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: "starttls" | "tls";
+  username: string;
+  from_name: string;
+  from_email: string;
+  has_password: boolean;
+};
+
+export type CloudSmtpPatch = {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: "starttls" | "tls";
+  username: string;
+  password?: string;
+  clear_password?: boolean;
+  from_name: string;
+  from_email: string;
+};
+
+export const getCloudSmtpConfig = () =>
+  api<CloudSmtpSettings>("/api/settings/smtp");
+
+export const saveCloudSmtpConfig = (data: CloudSmtpPatch) =>
+  api<CloudSmtpSettings>("/api/settings/smtp", "PUT", data);
+
+export const deleteCloudSmtpConfig = () =>
+  api<{ ok: boolean }>("/api/settings/smtp", "DELETE");
+
+export const testCloudSmtp = (to?: string) =>
+  api<{ ok: boolean; to: string }>("/api/settings/smtp/test", "POST", to ? { to } : {});
+
+/** Cloud only: sends an already-issued invoice using a server-rendered PDF. */
+export const sendInvoiceMailServer = (
+  invoiceId: number,
+  opts: { to?: string; subject?: string; text?: string } = {},
+) =>
+  api<{ ok: boolean; channel: "smtp" | "clankbook"; to: string }>(
+    `/api/invoices/${invoiceId}/send`,
+    "POST",
+    opts,
+  );
+
 export async function sendInvoiceMail(
   invoiceId: number,
   m: InvoiceMail,
-): Promise<void> {
+): Promise<{ channel?: "smtp" | "clankbook" }> {
   const pdf = base64(m.pdf);
   const xml = m.xml && base64(m.xml);
   const { to, subject, text } = m;
   if (cloud()) {
-    await api(`/api/invoices/${invoiceId}/send`, "POST", {
-      to,
-      subject,
-      text,
-      pdf,
-      xml,
-    });
-    return;
+    const res = await api<{ ok: boolean; channel?: "smtp" | "clankbook" }>(
+      `/api/invoices/${invoiceId}/send`,
+      "POST",
+      {
+        to,
+        subject,
+        text,
+        pdf,
+        xml,
+      },
+    );
+    return { channel: res?.channel };
   }
   // Never silently fall back to local SMTP when the app is in cloud mode or Web Mode
   // (e.g. after a background 401 sign-out cleared the cloud token).
@@ -105,4 +155,5 @@ export async function sendInvoiceMail(
       ...(xml ? [{ filename: `${m.fileName}.xml`, content: xml }] : []),
     ],
   });
+  return { channel: "smtp" };
 }

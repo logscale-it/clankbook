@@ -9,10 +9,60 @@
 	import StatusPill from '../../common/StatusPill.svelte';
 	import SkeletonRows from '../../common/SkeletonRows.svelte';
 	import EmptyState from '../../common/EmptyState.svelte';
-	import { can } from '$lib/session.svelte';
+	import Dialog from '../../common/Dialog.svelte';
+	import { can, session } from '$lib/session.svelte';
+	import { cloud, CloudError } from '$lib/cloud';
+	import { listClients } from '$lib/db/customers';
+	import { sendInvoiceMailServer } from '$lib/mail';
+	import { toasts } from '$lib/ui/toasts.svelte';
+	import { messageForUnknown } from '$lib/shared/errors';
 	import { pendingDeletes } from './pending-deletes.svelte';
 
-	const COLS = 'grid-template-columns: minmax(0,1.1fr) minmax(0,1.6fr) minmax(0,0.9fr) minmax(0,1fr) minmax(0,1.1fr)';
+	const COLS = 'grid-template-columns: minmax(0,1.1fr) minmax(0,1.5fr) minmax(0,0.85fr) minmax(0,0.95fr) minmax(0,1.3fr)';
+
+	let sendTarget = $state<InvoiceWithCustomer | null>(null);
+	let sendOpen = $state(false);
+	let sendTo = $state('');
+	let sendBusy = $state(false);
+	const isTrial = $derived(!!cloud() && !!session.company?.trialEndsAt);
+
+	async function openQuickSend(inv: InvoiceWithCustomer) {
+		if (!cloud()) {
+			await goto(`/rechnungen/${inv.id}?send=1`);
+			return;
+		}
+		sendTarget = inv;
+		sendTo = '';
+		sendOpen = true;
+		try {
+			const clients = await listClients(inv.company_id);
+			const match = clients.find((c) => c.id === inv.customer_id);
+			if (match?.email && !sendTo) sendTo = match.email;
+		} catch {
+			// user can still type the email manually
+		}
+	}
+
+	async function confirmQuickSend() {
+		if (!sendTarget || !sendTo.trim()) return;
+		sendBusy = true;
+		try {
+			const to = sendTo.trim();
+			const res = await sendInvoiceMailServer(sendTarget.id, { to });
+			sendOpen = false;
+			toasts.success(
+				tp(res.channel === 'smtp' ? 'invoiceForm.mailSentViaSmtp' : 'invoiceForm.mailSentViaClankbook', { to: res.to })
+			);
+		} catch (e) {
+			toasts.error(
+				e instanceof CloudError && e.code === 'too_many_requests'
+					? t('invoiceForm.mailLimit')
+					: `${t('invoiceForm.mailFailed')}: ${messageForUnknown(e)}`
+			);
+		} finally {
+			sendBusy = false;
+		}
+	}
 
 	let invoices = $state<InvoiceWithCustomer[]>([]);
 	let totalCount = $state(0);
@@ -138,13 +188,57 @@
 					</div>
 					<div class="truncate px-4 py-2 text-[13px] tabular-nums text-zinc-500 dark:text-zinc-400">{formatDate(invoice.issue_date)}</div>
 					<div class="truncate px-4 py-2 text-right text-[13px] font-medium tabular-nums">{formatAmount(invoice.gross_cents / 100, invoice.currency)}</div>
-					<div class="px-4 py-2">
+					<div class="flex items-center gap-2 px-4 py-2">
 						<StatusPill {invoice} onchanged={() => loadInvoices(pager.page, pager.size)} />
+						{#if can('invoices', 'edit') && (invoice.status === 'sent' || invoice.status === 'paid')}
+							<button
+								type="button"
+								class="relative z-10 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-500 transition hover:bg-zinc-200/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700/70 dark:hover:text-zinc-100"
+								title={t('invoiceForm.sendMail')}
+								aria-label={t('invoiceForm.sendMail')}
+								onclick={() => openQuickSend(invoice)}
+							>
+								<svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" /></svg>
+								{t('invoiceForm.quickSend')}
+							</button>
+						{/if}
 					</div>
 				</div>
 			{/each}
 		{/if}
 	</div>
+
+	<Dialog bind:open={sendOpen} title={t('invoiceForm.mailTitle')} size="sm">
+		<form
+			id="quick-send-form"
+			class="space-y-3"
+			onsubmit={(e) => {
+				e.preventDefault();
+				confirmQuickSend();
+			}}
+		>
+			{#if sendTarget}
+				<p class="text-sm text-zinc-600 dark:text-zinc-300">
+					<span class="font-medium tabular-nums">{sendTarget.invoice_number}</span>
+					{#if sendTarget.customer_name} · {sendTarget.customer_name}{/if}
+				</p>
+			{/if}
+			<label class="block space-y-1">
+				<span class="label">{t('invoiceForm.mailTo')}</span>
+				<input type="email" required bind:value={sendTo} placeholder="kunde@beispiel.de" class="input-base input-valid" />
+			</label>
+			<p class="text-xs text-zinc-500 dark:text-zinc-400">
+				{t('invoiceForm.mailCloudNote')}
+				{#if isTrial} {t('invoiceForm.mailTrialNote')}{/if}
+			</p>
+		</form>
+		{#snippet footer()}
+			<button type="button" class="btn-secondary" onclick={() => (sendOpen = false)}>{t('common.cancel')}</button>
+			<button type="submit" form="quick-send-form" class="btn-primary" disabled={sendBusy || !sendTo.trim()}>
+				{sendBusy ? t('invoiceForm.mailSending') : t('invoiceForm.mailSend')}
+			</button>
+		{/snippet}
+	</Dialog>
 
 	{#if !loading && totalCount > 0 && pageCount > 1}
 		<nav class="flex items-center justify-end gap-1 text-sm" aria-label="Pagination">

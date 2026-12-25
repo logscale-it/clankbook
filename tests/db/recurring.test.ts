@@ -37,4 +37,18 @@ test("local list / edit / delete of recurring schedules", async () => {
 
   await deleteRecurring(soon);
   expect((await listRecurring()).map((r) => r.id)).toEqual([late]);
+
+  const invSched = await createRecurring({
+    company_id: companyId, kind: "invoice", label: "Auto", frequency: "monthly",
+    interval_count: 1, next_run_date: "2026-11-15", end_date: null,
+    auto_send: 1, send_to: "kunde@example.de", payload: { invoice: {}, items: [] },
+  });
+  const rows = await listRecurring();
+  expect(rows.find((r) => r.id === invSched)).toMatchObject({
+    auto_send: 1, send_to: "kunde@example.de", last_send_status: null,
+  });
+  await updateRecurring(invSched, { auto_send: 0, send_to: null });
+  expect((await listRecurring()).find((r) => r.id === invSched)).toMatchObject({
+    auto_send: 0, send_to: null,
+  });
 });

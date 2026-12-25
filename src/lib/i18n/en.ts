@@ -113,6 +113,15 @@ export default {
     kindInvoiceDraft: "Invoice (draft)",
     kindIncomingInvoice: "Incoming invoice",
     lastGenerated: "Last generated: {date}",
+    autoSend: "Automatically issue & send by email",
+    autoSendHintCloud:
+      "Sends via your Clankbook account (or your custom SMTP server if enabled under Settings → Email).",
+    autoSendHintLocal:
+      "Sends via your configured SMTP server (Settings → Email). Without SMTP, the invoice stays a draft.",
+    sendToOverride: "Recipient email (optional)",
+    sendToPlaceholder: "Default: customer email",
+    lastSendSent: "Last sent successfully",
+    lastSendFailed: "Send failed: {error}",
     label: "Label",
     every: "Every",
     errorRequired: "Next run and an interval of at least 1 are required.",
@@ -439,6 +448,12 @@ export default {
       "Sent through your SMTP server. A copy goes to the sender address.",
     mailTrialNote:
       "During the trial the standard text is sent, at most 5 emails a day.",
+    issueAndSend: "Issue & send",
+    issueAndSendNote:
+      "The invoice will be finalized first (number & GoBD lock) and then emailed.",
+    quickSend: "Send",
+    mailSentViaClankbook: "Invoice sent via Clankbook to {to}.",
+    mailSentViaSmtp: "Invoice sent via SMTP to {to}.",
   },
   incomingInvoices: {
     title: "Incoming Invoices",
@@ -893,6 +908,15 @@ export default {
   smtpSettings: {
     title: "Send invoices by email (SMTP)",
     desc: "Invoices go out straight from Clankbook through your own mailbox. Your email provider has the access details.",
+    cloudDefaultTitle: "Default: send via Clankbook",
+    cloudDefaultDesc:
+      "In Cloud mode, Clankbook sends invoices on your company's behalf automatically (replies and a copy go to your company email). No SMTP setup required.",
+    cloudEnableCustom: "Use a custom SMTP server (optional)",
+    cloudResetDefault: "Reset to Clankbook mail",
+    cloudPasswordNote:
+      "The password is encrypted at rest (AES-256-GCM) on the server and never sent back to the browser.",
+    cloudTrialNote:
+      "Custom SMTP requires an active subscription. During the trial, emails are sent directly via Clankbook.",
     host: "SMTP server",
     port: "Port",
     security: "Encryption",

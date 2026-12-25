@@ -288,6 +288,10 @@ export interface RecurringEntry {
   active: number; // 0 | 1 — SQLite has no boolean
   payload: string; // JSON snapshot of the create-args, see recurring.ts
   last_run_date: string | null;
+  auto_send?: number; // 0 | 1 — issue & email automatically when due
+  send_to?: string | null; // optional recipient email override (defaults to customer email)
+  last_send_status?: string | null; // 'sent' | 'failed' | null
+  last_send_error?: string | null;
   created_at: string;
   updated_at: string;
 }

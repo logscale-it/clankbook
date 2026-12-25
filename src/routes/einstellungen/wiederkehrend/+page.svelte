@@ -9,6 +9,7 @@
 	import SectionHead from '../SectionHead.svelte';
 	import EmptyState from '../../../common/EmptyState.svelte';
 	import { can } from '$lib/session.svelte';
+	import { cloud } from '$lib/cloud';
 
 	// Schedules are created from an invoice / incoming invoice ("monatlich");
 	// here they are listed, edited, paused and deleted.
@@ -65,7 +66,13 @@
 					interval_count: Number(r.interval_count),
 					next_run_date: r.next_run_date,
 					end_date: r.end_date || null,
-					active: r.active ? 1 : 0
+					active: r.active ? 1 : 0,
+					...(r.kind === 'invoice'
+						? {
+								auto_send: r.auto_send ? 1 : 0,
+								send_to: r.send_to?.trim() || null
+							}
+						: {})
 				}),
 			t('recurring.saved')
 		);
@@ -137,6 +144,43 @@
 						<input id="end-{r.id}" type="date" bind:value={r.end_date} class="input-base input-valid rounded-lg" />
 					</div>
 				</div>
+				{#if r.kind === 'invoice'}
+					<div class="space-y-2 rounded-lg bg-zinc-50/70 p-3 ring-1 ring-zinc-900/5 dark:bg-zinc-900/40 dark:ring-white/10">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<label class="flex cursor-pointer items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
+								<input
+									type="checkbox"
+									class="h-4 w-4 accent-accent-600"
+									checked={!!r.auto_send}
+									onchange={(e) => (r.auto_send = e.currentTarget.checked ? 1 : 0)}
+								/>
+								{t('recurring.autoSend')}
+							</label>
+							{#if r.last_send_status === 'sent'}
+								<span class="badge badge-green">{t('recurring.lastSendSent')}</span>
+							{:else if r.last_send_status === 'failed'}
+								<span class="badge badge-amber">{tp('recurring.lastSendFailed', { error: r.last_send_error || 'error' })}</span>
+							{/if}
+						</div>
+						{#if r.auto_send}
+							<div class="grid gap-2 md:grid-cols-[minmax(0,320px)_1fr] md:items-end">
+								<div class="flex flex-col gap-1">
+									<label for="send-to-{r.id}" class="label">{t('recurring.sendToOverride')}</label>
+									<input
+										id="send-to-{r.id}"
+										type="email"
+										bind:value={r.send_to}
+										placeholder={t('recurring.sendToPlaceholder')}
+										class="input-base input-valid rounded-lg"
+									/>
+								</div>
+								<p class="pb-1 text-xs text-zinc-500 dark:text-zinc-400">
+									{cloud() ? t('recurring.autoSendHintCloud') : t('recurring.autoSendHintLocal')}
+								</p>
+							</div>
+						{/if}
+					</div>
+				{/if}
 				<div class="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-4 dark:border-zinc-700/70">
 					<label class="flex cursor-pointer items-center gap-2 text-sm">
 						<input type="checkbox" class="h-4 w-4 accent-accent-600" checked={!!r.active} onchange={(e) => (r.active = e.currentTarget.checked ? 1 : 0)} />

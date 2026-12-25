@@ -19,6 +19,7 @@
 	import { cloud, CloudError } from '$lib/cloud';
 	import { can, session } from '$lib/session.svelte';
 	import { sendInvoiceMail, smtpConfig } from '$lib/mail';
+	import { issueInvoice, updateInvoiceStatus } from '$lib/db/invoices';
 	import { generateInvoiceHtml, type InvoicePdfData } from '$lib/pdf/invoice-pdf';
 	import { generateInvoiceNumber as formatInvoiceNumber } from '$lib/invoice-number';
 	import { messageForUnknown } from '$lib/shared/errors';
@@ -62,6 +63,12 @@
 		readonly?: boolean;
 		/** The issued invoice; its issuer/recipient snapshot goes on the PDF and e-invoice. */
 		snapshot?: Invoice | null;
+		/** Saved draft ID: enables "Issue & send" directly from the draft view. */
+		draftId?: number | null;
+		/** Called after "Issue & send" transitions the draft to sent. */
+		onIssued?: () => Promise<void> | void;
+		/** Opens the send-by-email dialog once data has loaded (e.g. from the list quick action). */
+		autoOpenMail?: boolean;
 	};
 
 	export type SaveData = {
@@ -108,7 +115,10 @@
 		onSave,
 		onS3KeyUpdate,
 		readonly = false,
-		snapshot = null
+		snapshot = null,
+		draftId = null,
+		onIssued,
+		autoOpenMail = false
 	}: Props = $props();
 
 	const emptyItem = (): LineItem => ({
@@ -261,6 +271,9 @@
 		}
 
 		loading = false;
+		if (autoOpenMail && (snapshot || draftId) && can('invoices', 'edit')) {
+			queueMicrotask(() => openMail());
+		}
 	}
 
 	function addItem() {
@@ -471,8 +484,11 @@
 		mailOpen = true;
 	}
 
+	const isDraftMail = $derived(!snapshot && draftId != null && initialStatus === 'draft');
+
 	async function sendMail() {
-		if (!snapshot) return;
+		const targetId = snapshot?.id ?? draftId;
+		if (!targetId) return;
 		const data = buildPdfData();
 		const missing = validatePdfData(data);
 		const eInvoice = prepareEInvoice(data);
@@ -486,7 +502,22 @@
 			return;
 		}
 		mailSending = true;
+		const oldInvoiceNumber = invoiceNumber;
 		try {
+			// If called from a draft, finalize/issue first (assigns number + GoBD lock).
+			if (isDraftMail) {
+				if (cloud()) {
+					const issued = await issueInvoice(targetId);
+					if (issued.invoice_number) {
+						data.invoiceNumber = issued.invoice_number;
+						invoiceNumber = issued.invoice_number;
+					}
+					if (issued.issuer_name) data.issuerName = issued.issuer_name;
+					if (issued.recipient_name) data.recipientName = issued.recipient_name;
+				} else {
+					await updateInvoiceStatus(targetId, 'draft', 'sent');
+				}
+			}
 			const { createEInvoice } = await import('$lib/einvoice/export');
 			// Same files as the download: ZUGFeRD is the PDF itself, XRechnung an XML next to it.
 			const pdf =
@@ -495,20 +526,27 @@
 					: await (await import('$lib/pdf/invoice-pdf-writer')).createInvoicePdf(data);
 			const xml = eInvoice?.format === 'xrechnung' ? (await createEInvoice(data, eInvoice.xml, 'xrechnung')).bytes : undefined;
 			const to = mailTo.trim();
-			await sendInvoiceMail(snapshot.id, {
+			const replaceNum = (s: string) =>
+				oldInvoiceNumber && data.invoiceNumber && oldInvoiceNumber !== data.invoiceNumber
+					? s.replaceAll(oldInvoiceNumber, data.invoiceNumber)
+					: s;
+			const res = await sendInvoiceMail(targetId, {
 				to,
-				subject: mailSubject,
-				text: mailText,
-				fileName: `Rechnung-${invoiceNumber.replace(/[^a-zA-Z0-9\-_]/g, '-')}`,
+				subject: replaceNum(mailSubject),
+				text: replaceNum(mailText),
+				fileName: `Rechnung-${data.invoiceNumber.replace(/[^a-zA-Z0-9\-_]/g, '-')}`,
 				pdf,
 				xml
 			});
-			pdfSuccess = tp('invoiceForm.mailSent', { to });
+			const msgKey = res?.channel === 'smtp' ? 'invoiceForm.mailSentViaSmtp' : res?.channel === 'clankbook' ? 'invoiceForm.mailSentViaClankbook' : 'invoiceForm.mailSent';
+			pdfSuccess = tp(msgKey, { to });
+			if (isDraftMail) await onIssued?.();
 		} catch (err) {
 			pdfError =
 				err instanceof CloudError && err.code === 'too_many_requests'
 					? t('invoiceForm.mailLimit')
 					: `${t('invoiceForm.mailFailed')}: ${messageForUnknown(err)}`;
+			if (isDraftMail) await onIssued?.();
 		} finally {
 			mailSending = false;
 		}
@@ -942,9 +980,9 @@
 						{t('invoiceForm.downloadXml')}
 					</button>
 				{/if}
-				{#if snapshot && can('invoices', 'edit')}
+				{#if (snapshot || (draftId != null && initialStatus === 'draft')) && can('invoices', 'edit')}
 					<button type="button" onclick={openMail} disabled={mailSending} class="btn-secondary">
-						{mailSending ? t('invoiceForm.mailSending') : t('invoiceForm.sendMail')}
+						{mailSending ? t('invoiceForm.mailSending') : isDraftMail ? t('invoiceForm.issueAndSend') : t('invoiceForm.sendMail')}
 					</button>
 				{/if}
 				{#if s3Key}
@@ -994,6 +1032,7 @@
 					<textarea rows="7" required maxlength="5000" bind:value={mailText} disabled={mailFixed} class="input-base input-valid"></textarea>
 				</label>
 				<p class="text-xs text-zinc-500 dark:text-zinc-400">
+					{#if isDraftMail}{t('invoiceForm.issueAndSendNote')} {/if}
 					{cloud() ? t('invoiceForm.mailCloudNote') : t('invoiceForm.mailLocalNote')}
 					{#if mailFixed}{t('invoiceForm.mailTrialNote')}{/if}
 				</p>

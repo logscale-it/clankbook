@@ -113,6 +113,15 @@ export default {
     kindInvoiceDraft: "Rechnung (Entwurf)",
     kindIncomingInvoice: "Eingangsrechnung",
     lastGenerated: "Zuletzt erzeugt: {date}",
+    autoSend: "Automatisch ausstellen & per E-Mail senden",
+    autoSendHintCloud:
+      "Versendet über dein Clankbook-Konto (oder deinen SMTP-Server, falls in Einstellungen → E-Mail aktiviert).",
+    autoSendHintLocal:
+      "Versendet über deinen eingerichteten SMTP-Server (Einstellungen → E-Mail). Ohne SMTP bleibt die Rechnung ein Entwurf.",
+    sendToOverride: "Empfänger-E-Mail (optional)",
+    sendToPlaceholder: "Standard: Kunden-E-Mail",
+    lastSendSent: "Zuletzt gesendet",
+    lastSendFailed: "Versand fehlgeschlagen: {error}",
     label: "Bezeichnung",
     every: "Alle",
     errorRequired: "Nächster Termin und ein Intervall ab 1 sind Pflicht.",
@@ -444,6 +453,12 @@ export default {
       "Versand über deinen SMTP-Server. Eine Kopie geht an die Absenderadresse.",
     mailTrialNote:
       "Im Testzeitraum wird der Standardtext gesendet, höchstens 5 E-Mails pro Tag.",
+    issueAndSend: "Ausstellen & senden",
+    issueAndSendNote:
+      "Die Rechnung wird zuerst verbindlich ausgestellt (Nummer & GoBD-Sperre) und anschließend per E-Mail gesendet.",
+    quickSend: "Senden",
+    mailSentViaClankbook: "Rechnung über Clankbook an {to} gesendet.",
+    mailSentViaSmtp: "Rechnung über SMTP an {to} gesendet.",
   },
   incomingInvoices: {
     title: "Eingehende Rechnungen",
@@ -905,6 +920,15 @@ export default {
   smtpSettings: {
     title: "Rechnungen per E-Mail senden (SMTP)",
     desc: "Rechnungen gehen direkt aus Clankbook über dein eigenes Postfach raus. Die Zugangsdaten nennt dir dein E-Mail-Anbieter.",
+    cloudDefaultTitle: "Standard: Versand über Clankbook",
+    cloudDefaultDesc:
+      "In der Cloud versendet Clankbook Rechnungen automatisch über dein Clankbook-Konto im Namen deines Unternehmens (Antworten und Kopie gehen an deine Firmen-E-Mail). Du musst keinen eigenen SMTP-Server einrichten.",
+    cloudEnableCustom: "Eigenen SMTP-Server verwenden (optional)",
+    cloudResetDefault: "Auf Clankbook-Versand zurücksetzen",
+    cloudPasswordNote:
+      "Das Passwort wird verschlüsselt (AES-256-GCM) auf dem Server gespeichert und nie wieder im Klartext angezeigt.",
+    cloudTrialNote:
+      "Eigener SMTP-Server ist ab einem aktiven Abo verfügbar. Im Testzeitraum erfolgt der Versand direkt über Clankbook.",
     host: "SMTP-Server",
     port: "Port",
     security: "Verschlüsselung",

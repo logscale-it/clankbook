@@ -336,6 +336,9 @@
 			}))}
 			readonly={!isDraft || !canEdit}
 			snapshot={isDraft ? null : invoice}
+			draftId={isDraft ? invoice.id : null}
+			onIssued={() => loadInvoice(invoiceId)}
+			autoOpenMail={page.url.searchParams.get('send') === '1'}
 			onSave={handleSave}
 			onS3KeyUpdate={(key) => {
 				if (invoice) {
