@@ -102,7 +102,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 # the shipped binary because they're behind `#[cfg(feature = "e2e")]` in the
 # integration tests under `tests/` and never referenced from `src/`.
 testcontainers = { version = "0.27", optional = true }
-testcontainers-modules = { version = "0.15", features = ["minio"], optional = true }
+testcontainers-modules = { version = "0.16", features = ["minio"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
