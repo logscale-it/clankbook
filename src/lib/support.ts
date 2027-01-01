@@ -7,10 +7,12 @@
  * Pre-filled GitHub Issue and mailto: URLs are provided as alternative channels.
  */
 
+import { invoke } from "@tauri-apps/api/core";
 import pkg from "../../package.json";
 import { cloud, cloudAuthInit } from "$lib/cloud";
 import { redact } from "$lib/logger";
-import { isWeb } from "$lib/platform";
+import { isTauri, isWeb } from "$lib/platform";
+import { messageForUnknown } from "$lib/shared/errors";
 
 export const DEFAULT_SUPPORT_URL = "https://api.clankbook.app";
 export const SUPPORT_EMAIL = "info@logscale-it.com";
@@ -130,18 +132,39 @@ export async function submitSupportReport(
   const session = cloud();
   const url = buildSupportEndpoint(opts?.serverUrl ?? session?.url);
   const auth = session && !opts?.serverUrl ? cloudAuthInit(session) : null;
-  const doFetch = opts?.fetchImpl ?? fetch;
 
-  const res = await doFetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(auth?.headers ?? {}),
-    },
-    ...(auth?.credentials ? { credentials: auth.credentials } : {}),
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15_000),
-  });
+  // In the Tauri desktop app, route through Rust/ureq so macOS WKWebView
+  // cross-origin fetch quirks ("Load failed") never block bug reports.
+  if (isTauri() && !opts?.fetchImpl) {
+    try {
+      return await invoke<SupportReportResult>("submit_support_report", {
+        url,
+        payload,
+        authorization: auth?.headers?.Authorization ?? null,
+      });
+    } catch (err) {
+      throw new Error(messageForUnknown(err));
+    }
+  }
+
+  const doFetch = opts?.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  let res: Response;
+  try {
+    res = await doFetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(auth?.headers ?? {}),
+      },
+      ...(auth?.credentials ? { credentials: auth.credentials } : {}),
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = (await res.json().catch(() => null)) as
     | { id?: unknown; status?: unknown; error?: unknown }

@@ -476,6 +476,7 @@ export default {
     mailTrialNote:
       "Im Testzeitraum wird der Standardtext gesendet, höchstens 5 E-Mails pro Tag.",
     issueAndSend: "Ausstellen & senden",
+    createAndSend: "Erstellen & senden",
     issueAndSendNote:
       "Die Rechnung wird zuerst verbindlich ausgestellt (Nummer & GoBD-Sperre) und anschließend per E-Mail gesendet.",
     quickSend: "Senden",
@@ -968,6 +969,9 @@ export default {
     testSent: "Testmail an {to} gesendet.",
     testSubject: "Clankbook Testmail",
     testText: "Der E-Mail-Versand aus Clankbook funktioniert.",
+    howToSendTitle: "So sendest du Rechnungen",
+    howToSendDesc:
+      "Öffne eine Rechnung (oder klicke in der Rechnungsliste auf „Senden“), um sie direkt als PDF per E-Mail zu verschicken. Wiederkehrende Rechnungen lassen sich unter Einstellungen → Wiederkehrend auch automatisch versenden.",
   },
   teamPage: {
     teaser1:
@@ -1651,6 +1655,11 @@ export default {
     diagnoseLoading: "Lade Logs…",
     diagnoseEmpty: "Keine Log-Einträge vorhanden.",
     diagnoseError: "Logs konnten nicht geladen werden",
+    diagnoseExport: "Logs exportieren",
+    diagnoseCopy: "Kopieren",
+    diagnoseCopied: "Diagnose-Logs in die Zwischenablage kopiert.",
+    diagnoseExported: "Diagnose-Logs gespeichert.",
+    diagnoseUpdated: "Aktualisiert um {time} · {count} Einträge",
   },
   pdf: {
     invoiceTitle: "Rechnung",

@@ -235,4 +235,9 @@
 			<span class="h-1.5 w-1.5 shrink-0 rounded-full {failed ? 'bg-red-500' : 'bg-emerald-500'}"></span>{feedback}
 		</p>
 	{/if}
+
+	<div class="rounded-xl bg-zinc-50/80 p-3.5 text-xs leading-relaxed text-zinc-600 ring-1 ring-zinc-900/5 dark:bg-zinc-900/50 dark:text-zinc-300 dark:ring-white/10">
+		<p class="font-medium text-zinc-800 dark:text-zinc-100">{t('smtpSettings.howToSendTitle')}</p>
+		<p class="mt-1">{t('smtpSettings.howToSendDesc')}</p>
+	</div>
 </section>

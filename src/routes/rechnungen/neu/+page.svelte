@@ -56,7 +56,7 @@
 		}
 	}
 
-	async function handleSave(data: SaveData) {
+	async function handleSave(data: SaveData, sendAfter = false) {
 		const items = data.items.map((item, i) => {
 			const quantity = parseFloat(item.quantity) || 0;
 			const unitPriceNet = parseFloat(item.unit_price_net) || 0;
@@ -146,7 +146,7 @@
 		}
 
 		lastCreatedInvoiceId = invoiceId;
-		await goto('/rechnungen');
+		await goto(sendAfter ? `/rechnungen/${invoiceId}?send=1` : '/rechnungen');
 	}
 </script>
 
@@ -231,7 +231,8 @@
 
 	<InvoiceForm
 		mode="create"
-		onSave={handleSave}
+		onSave={(data) => handleSave(data, false)}
+		onSaveAndSend={(data) => handleSave(data, true)}
 		onS3KeyUpdate={(key) => {
 			if (lastCreatedInvoiceId) {
 				updateInvoice(lastCreatedInvoiceId, { s3_key: key });

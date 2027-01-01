@@ -471,6 +471,7 @@ export default {
     mailTrialNote:
       "During the trial the standard text is sent, at most 5 emails a day.",
     issueAndSend: "Issue & send",
+    createAndSend: "Create & send",
     issueAndSendNote:
       "The invoice will be finalized first (number & GoBD lock) and then emailed.",
     quickSend: "Send",
@@ -956,6 +957,9 @@ export default {
     testSent: "Test email sent to {to}.",
     testSubject: "Clankbook test email",
     testText: "Sending email from Clankbook works.",
+    howToSendTitle: "How to send invoices",
+    howToSendDesc:
+      "Open any invoice (or click \"Send\" in the Invoices list) to email the PDF directly. Recurring invoices can also be emailed automatically under Settings → Recurring.",
   },
   teamPage: {
     teaser1:
@@ -1623,6 +1627,11 @@ export default {
     diagnoseLoading: "Loading logs…",
     diagnoseEmpty: "No log entries available.",
     diagnoseError: "Could not load logs",
+    diagnoseExport: "Export logs",
+    diagnoseCopy: "Copy",
+    diagnoseCopied: "Diagnostic logs copied to clipboard.",
+    diagnoseExported: "Diagnostic logs saved.",
+    diagnoseUpdated: "Updated at {time} · {count} entries",
   },
   pdf: {
     invoiceTitle: "Invoice",

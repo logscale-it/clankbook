@@ -6,6 +6,7 @@
 	import TextInput from '../../../common/TextInput.svelte';
 	import { savedAccount } from '$lib/cloud';
 	import { isWeb, openExternal } from '$lib/platform';
+	import { messageForUnknown } from '$lib/shared/errors';
 	import { t, tp } from '$lib/i18n';
 	import {
 		SUPPORT_EMAIL,
@@ -47,7 +48,8 @@
 		logsLoading = true;
 		try {
 			const raw = await invoke<string[]>('read_log_tail', { maxLines: 150 });
-			sanitizedLogs = sanitizeLogs(raw);
+			// read_log_tail returns newest first; reverse so sanitizeLogs preserves the newest entries.
+			sanitizedLogs = sanitizeLogs(raw.slice().reverse());
 		} catch {
 			sanitizedLogs = '';
 		} finally {
@@ -92,7 +94,7 @@
 			message = '';
 			showLogPreview = false;
 		} catch (err) {
-			const code = err instanceof Error ? err.message : String(err);
+			const code = messageForUnknown(err);
 			errorMsg =
 				code === 'too_many_requests'
 					? t('support.errorRateLimit')
@@ -141,6 +143,7 @@
 			bind:value={subject}
 			label={t('support.subjectLabel')}
 			placeholder={t('support.subjectPlaceholder')}
+			maxlength={200}
 		/>
 
 		<div class="flex flex-col gap-1.5">

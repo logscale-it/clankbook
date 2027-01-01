@@ -3252,6 +3252,18 @@ mod pure_helper_tests {
     }
 
     #[test]
+    fn validate_support_url_accepts_https_and_local_support_endpoint() {
+        assert!(super::validate_support_url("https://api.clankbook.app/api/support").is_ok());
+        assert!(super::validate_support_url("http://localhost:3000/api/support").is_ok());
+        assert!(super::validate_support_url("http://127.0.0.1:8080/api/support").is_ok());
+        assert!(super::validate_support_url("http://api.clankbook.app/api/support").is_err());
+        assert!(super::validate_support_url("https://api.clankbook.app/other").is_err());
+        assert!(
+            super::validate_support_url("https://user:pass@api.clankbook.app/api/support").is_err()
+        );
+    }
+
+    #[test]
     fn validate_restore_bytes_rejects_empty() {
         let err = validate_restore_bytes(&[]).unwrap_err();
         assert!(err.contains("empty"));
@@ -3744,6 +3756,108 @@ fn append_frontend_log(entry: FrontendLogEntry) -> Result<(), ClankbookError> {
         ),
     }
     Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct SupportReportResponse {
+    id: i64,
+    status: String,
+}
+
+fn validate_support_url(raw: &str) -> Result<url::Url, ClankbookError> {
+    let parsed = url::Url::parse(raw).map_err(|_| ClankbookError::IoError {
+        message: "invalid_support_url".to_string(),
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ClankbookError::IoError {
+            message: "invalid_support_url".to_string(),
+        });
+    }
+    let host = parsed.host_str().unwrap_or("");
+    let is_local = matches!(host, "localhost" | "127.0.0.1" | "::1");
+    let scheme_ok = parsed.scheme() == "https" || (parsed.scheme() == "http" && is_local);
+    if !scheme_ok || parsed.path() != "/api/support" {
+        return Err(ClankbookError::IoError {
+            message: "invalid_support_url".to_string(),
+        });
+    }
+    Ok(parsed)
+}
+
+/// Posts a support/feedback report from the desktop app directly via rustls/ureq,
+/// avoiding macOS WKWebView cross-origin `fetch()` failures ("Load failed").
+#[tauri::command]
+async fn submit_support_report(
+    url: String,
+    payload: serde_json::Value,
+    authorization: Option<String>,
+) -> Result<SupportReportResponse, ClankbookError> {
+    run_blocking(move || {
+        let parsed = validate_support_url(&url)?;
+        let body = serde_json::to_vec(&payload).map_err(|e| ClankbookError::IoError {
+            message: format!("serialize_failed: {e}"),
+        })?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .into();
+        let mut req = agent
+            .post(parsed.as_str())
+            .header("content-type", "application/json")
+            .header("origin", "tauri://localhost");
+        if let Some(auth) = authorization
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.header("authorization", auth);
+        }
+        let mut res = req.send(&body[..]).map_err(|e| {
+            warn!("Support report request failed: {e}");
+            ClankbookError::IoError {
+                message: format!("network_error: {e}"),
+            }
+        })?;
+        let status = res.status().as_u16();
+        let text = res
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024)
+            .read_to_string()
+            .unwrap_or_default();
+        let data: Option<serde_json::Value> = serde_json::from_str(&text).ok();
+        if !(200..=299).contains(&status) {
+            let code = data
+                .as_ref()
+                .and_then(|v| v.get("error"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            warn!("Support report endpoint returned {status}: {code}");
+            return Err(ClankbookError::IoError { message: code });
+        }
+        let id = data
+            .as_ref()
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| ClankbookError::IoError {
+                message: format!("HTTP {status}"),
+            })?;
+        let report_status = data
+            .as_ref()
+            .and_then(|v| v.get("status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("open")
+            .to_string();
+        Ok(SupportReportResponse {
+            id,
+            status: report_status,
+        })
+    })
+    .await
 }
 
 /// Returns up to `max_lines` most recent JSON-line entries from the rolling
@@ -4466,6 +4580,7 @@ pub fn run() {
             smtp_send,
             append_frontend_log,
             read_log_tail,
+            submit_support_report,
             schema_version_check,
             boot_check
         ])

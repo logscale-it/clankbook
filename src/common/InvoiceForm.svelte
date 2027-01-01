@@ -59,6 +59,8 @@
 		initialLanguage?: string;
 		initialLegalCountry?: string;
 		onSave: (data: SaveData) => Promise<void>;
+		/** Optional create-mode shortcut: saves the draft and immediately opens the send-by-email flow. */
+		onSaveAndSend?: (data: SaveData) => Promise<void>;
 		onS3KeyUpdate?: (s3Key: string) => void;
 		readonly?: boolean;
 		/** The issued invoice; its issuer/recipient snapshot goes on the PDF and e-invoice. */
@@ -113,6 +115,7 @@
 		initialLanguage = '',
 		initialLegalCountry = '',
 		onSave,
+		onSaveAndSend,
 		onS3KeyUpdate,
 		readonly = false,
 		snapshot = null,
@@ -552,14 +555,14 @@
 		}
 	}
 
-	async function handleSave() {
+	async function handleSave(sendAfter = false) {
 		if (!customerId || !invoiceNumber.trim()) return;
 		if (!company) return;
 		saving = true;
 		pdfError = '';
 		pdfSuccess = '';
 
-		await onSave({
+		const payload: SaveData = {
 			company,
 			customer: getSelectedCustomer(),
 			customerId: Number(customerId),
@@ -580,7 +583,13 @@
 			taxTotal,
 			grossTotal,
 			taxGroups
-		});
+		};
+
+		if (sendAfter && onSaveAndSend) {
+			await onSaveAndSend(payload);
+		} else {
+			await onSave(payload);
+		}
 
 		try {
 			// S3 archival stays desktop-only for now (cloud has no S3 settings of its own yet).
@@ -996,16 +1005,28 @@
 					</button>
 				{/if}
 				{#if isEditable}
-					<button
-						type="button"
-						onclick={handleSave}
-						disabled={saving || !customerId || !invoiceNumber.trim()}
-						class="btn-primary ml-auto"
-						title="⌘S"
-					>
-						{saving ? t('common.saving') : mode === 'create' ? t('invoiceForm.createInvoice') : t('common.saveChanges')}
-						<kbd class="kbd !border-white/25 !bg-white/15 !text-white/80">⌘S</kbd>
-					</button>
+					<div class="ml-auto flex flex-wrap items-center gap-2">
+						{#if mode === 'create' && onSaveAndSend && can('invoices', 'edit')}
+							<button
+								type="button"
+								onclick={() => handleSave(true)}
+								disabled={saving || !customerId || !invoiceNumber.trim()}
+								class="btn-secondary"
+							>
+								{t('invoiceForm.createAndSend')}
+							</button>
+						{/if}
+						<button
+							type="button"
+							onclick={() => handleSave(false)}
+							disabled={saving || !customerId || !invoiceNumber.trim()}
+							class="btn-primary"
+							title="⌘S"
+						>
+							{saving ? t('common.saving') : mode === 'create' ? t('invoiceForm.createInvoice') : t('common.saveChanges')}
+							<kbd class="kbd !border-white/25 !bg-white/15 !text-white/80">⌘S</kbd>
+						</button>
+					</div>
 				{/if}
 			</div>
 		</div>

@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { invoke } from '@tauri-apps/api/core';
 	import { onMount } from 'svelte';
-	import { isWeb } from '$lib/platform';
-	import { t } from '$lib/i18n';
+	import { isWeb, saveFileBytes } from '$lib/platform';
+	import { sanitizeLogs } from '$lib/support';
+	import { toasts } from '$lib/ui/toasts.svelte';
+	import { t, tp } from '$lib/i18n';
 	import SectionHead from '../SectionHead.svelte';
 	import EmptyState from '../../../common/EmptyState.svelte';
 
@@ -26,6 +28,8 @@
 	let lines = $state<ParsedLine[]>([]);
 	let loading = $state(false);
 	let errorMsg = $state('');
+	let lastUpdated = $state('');
+	let exporting = $state(false);
 
 	function parseLine(raw: string): ParsedLine {
 		try {
@@ -63,11 +67,46 @@
 		try {
 			const raw = await invoke<string[]>('read_log_tail', { maxLines: 200 });
 			lines = raw.map(parseLine);
+			lastUpdated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 		} catch (e) {
 			errorMsg = `${t('settings.diagnoseError')}: ${e}`;
 			lines = [];
 		}
 		loading = false;
+	}
+
+	async function exportLogs(): Promise<void> {
+		if (exporting) return;
+		exporting = true;
+		try {
+			const raw = await invoke<string[]>('read_log_tail', { maxLines: 1000 });
+			const text = sanitizeLogs(raw.slice().reverse(), 500_000);
+			const today = new Date().toISOString().slice(0, 10);
+			const saved = await saveFileBytes(
+				`clankbook-diagnostics-${today}.log`,
+				new TextEncoder().encode(text),
+				{
+					title: t('settings.diagnoseExport'),
+					mimeType: 'text/plain;charset=utf-8',
+					filters: [{ name: 'Log', extensions: ['log', 'txt'] }]
+				}
+			);
+			if (saved) toasts.success(t('settings.diagnoseExported'));
+		} catch (e) {
+			toasts.error(`${t('settings.diagnoseError')}: ${e}`);
+		} finally {
+			exporting = false;
+		}
+	}
+
+	async function copyLogs(): Promise<void> {
+		try {
+			const text = sanitizeLogs(lines.map((l) => l.raw).reverse(), 100_000);
+			await navigator.clipboard.writeText(text);
+			toasts.success(t('settings.diagnoseCopied'));
+		} catch (e) {
+			toasts.error(`${t('settings.diagnoseError')}: ${e}`);
+		}
 	}
 
 	onMount(() => {
@@ -80,11 +119,28 @@
 		<SectionHead eyebrow="Support" title={t('settings.diagnoseTitle')} desc={t('webAuth.diagnoseNotice')} />
 	{:else}
 	<div class="flex flex-wrap items-start justify-between gap-4">
-		<SectionHead eyebrow="Support" title={t('settings.diagnoseTitle')} desc={t('settings.diagnoseDesc')} />
-		<button type="button" onclick={refresh} disabled={loading} class="btn-secondary">
-			<svg class="h-4 w-4 {loading ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
-			{loading ? t('settings.diagnoseLoading') : t('settings.diagnoseRefresh')}
-		</button>
+		<div>
+			<SectionHead eyebrow="Support" title={t('settings.diagnoseTitle')} desc={t('settings.diagnoseDesc')} />
+			{#if lastUpdated && !loading}
+				<p class="mt-1 text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+					{tp('settings.diagnoseUpdated', { time: lastUpdated, count: lines.length })}
+				</p>
+			{/if}
+		</div>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if lines.length > 0}
+				<button type="button" onclick={copyLogs} disabled={loading} class="btn-secondary">
+					{t('settings.diagnoseCopy')}
+				</button>
+				<button type="button" onclick={exportLogs} disabled={loading || exporting} class="btn-secondary">
+					{t('settings.diagnoseExport')}
+				</button>
+			{/if}
+			<button type="button" onclick={refresh} disabled={loading} class="btn-secondary">
+				<svg class="h-4 w-4 {loading ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+				{loading ? t('settings.diagnoseLoading') : t('settings.diagnoseRefresh')}
+			</button>
+		</div>
 	</div>
 
 	{#if errorMsg}
