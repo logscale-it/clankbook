@@ -88,7 +88,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # `bundled` matches the libsqlite3-sys version already pulled in by
 # sqlx-sqlite via tauri-plugin-sql, so this does not introduce a second
 # native sqlite library.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # Direct dep so `run()` can build a small fixed runtime (2 workers, blocking
 # cap 8) handed to `tauri::async_runtime::set` — tauri's default runtime sizes
 # workers to CPU count and caps the blocking pool at 512 threads. Already
