@@ -45,7 +45,7 @@ const LEGACY_IDS: &[&str] = &["com.logscale.bookie", "com.ranelkarimov.bookie"];
 /// migration directories disagree, and the integration test suite for
 /// `schema_version_check` will fail if this constant disagrees with
 /// `app_migrations()`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 37;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 38;
 
 /// Typed error enum for all Clankbook backend operations.
 ///
@@ -1249,6 +1249,18 @@ fn app_migrations() -> Vec<Migration> {
             version: 37,
             description: "recurring_auto_send_down",
             sql: include_str!("../migrations/0037_down/01_recurring_auto_send.sql"),
+            kind: MigrationKind::Down,
+        },
+        Migration {
+            version: 38,
+            description: "datev_configurable_up",
+            sql: include_str!("../migrations/0038/01_datev_configurable.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 38,
+            description: "datev_configurable_down",
+            sql: include_str!("../migrations/0038_down/01_datev_configurable.sql"),
             kind: MigrationKind::Down,
         },
     ]

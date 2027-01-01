@@ -189,74 +189,74 @@ describe("Account resolution against kontenplan_steuerberaterin.csv", () => {
       });
 
     // Debitoren
-    expect(resolve({ partner_name: "Haider Solutions GmbH & Co KG", amount_cents: 500000 })).toEqual({
-      skip: false, private: false, contraAccount: "10801",
+    expect(resolve({ partner_name: "Haider Solutions GmbH & Co KG", amount_cents: 500000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "10801", matched: true,
     });
-    expect(resolve({ partner_name: "S.A. Liegenschaftsmanagement", amount_cents: 250000 })).toEqual({
-      skip: false, private: false, contraAccount: "11801",
+    expect(resolve({ partner_name: "S.A. Liegenschaftsmanagement", amount_cents: 250000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "11801", matched: true,
     });
     // General inflow -> falls through to defaults.receivables (10001)
-    expect(resolve({ partner_name: "Unbekannter Kunde GmbH", amount_cents: 11900 })).toEqual({
-      skip: false, private: false,
+    expect(resolve({ partner_name: "Unbekannter Kunde GmbH", amount_cents: 11900 })).toMatchObject({
+      skip: false, private: false, matched: false,
     });
 
     // Privat (even IBAN-less transfers!)
-    expect(resolve({ partner_name: "Hauptkonto", partner_iban: null, type: "Credit Transfer", amount_cents: 50000 })).toEqual({
-      skip: false, private: true, contraAccount: "1890",
+    expect(resolve({ partner_name: "Hauptkonto", partner_iban: null, type: "Credit Transfer", amount_cents: 50000 })).toMatchObject({
+      skip: false, private: true, contraAccount: "1890", matched: true,
     });
-    expect(resolve({ partner_name: "Hauptkonto", partner_iban: null, type: "Debit Transfer", amount_cents: -100000 })).toEqual({
-      skip: false, private: true, contraAccount: "1800",
+    expect(resolve({ partner_name: "Hauptkonto", partner_iban: null, type: "Debit Transfer", amount_cents: -100000 })).toMatchObject({
+      skip: false, private: true, contraAccount: "1800", matched: true,
     });
-    expect(resolve({ partner_name: "Steuer Rücklage", partner_iban: null, type: "Debit Transfer", amount_cents: -80000 })).toEqual({
-      skip: false, private: true, contraAccount: "1800",
+    expect(resolve({ partner_name: "Steuer Rücklage", partner_iban: null, type: "Debit Transfer", amount_cents: -80000 })).toMatchObject({
+      skip: false, private: true, contraAccount: "1800", matched: true,
     });
 
     // Unmatched IBAN-less Space transfer stays skipped
-    expect(resolve({ partner_name: "Urlaub Space", partner_iban: null, type: "Debit Transfer", amount_cents: -30000 })).toEqual({
+    expect(resolve({ partner_name: "Urlaub Space", partner_iban: null, type: "Debit Transfer", amount_cents: -30000 })).toMatchObject({
       skip: true, private: false,
     });
 
     // Aufwand with BU 9
-    expect(resolve({ partner_name: "Vermieter AG", reference: "Miete 11/2026", amount_cents: -60000 })).toEqual({
-      skip: false, private: false, contraAccount: "4210", buKey: "9",
+    expect(resolve({ partner_name: "Vermieter AG", reference: "Miete 11/2026", amount_cents: -60000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "4210", buKey: "9", matched: true,
     });
-    expect(resolve({ partner_name: "Vodafone GmbH", amount_cents: -4999 })).toEqual({
-      skip: false, private: false, contraAccount: "4920", buKey: "9",
+    expect(resolve({ partner_name: "Vodafone GmbH", amount_cents: -4999 })).toMatchObject({
+      skip: false, private: false, contraAccount: "4920", buKey: "9", matched: true,
     });
 
     // Ertrag
-    expect(resolve({ partner_name: "N26 Cashback", amount_cents: 450 })).toEqual({
-      skip: false, private: false, contraAccount: "2709",
+    expect(resolve({ partner_name: "N26 Cashback", amount_cents: 450 })).toMatchObject({
+      skip: false, private: false, contraAccount: "2709", matched: true,
     });
 
     // Kreditoren
-    expect(resolve({ partner_name: "AWS EMEA SARL", amount_cents: -12000 })).toEqual({
-      skip: false, private: false, contraAccount: "70101",
+    expect(resolve({ partner_name: "AWS EMEA SARL", amount_cents: -12000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "70101", matched: true,
     });
-    expect(resolve({ partner_name: "Amazon EU S.a.r.l.", amount_cents: -4500 })).toEqual({
-      skip: false, private: false, contraAccount: "70101",
+    expect(resolve({ partner_name: "Amazon EU S.a.r.l.", amount_cents: -4500 })).toMatchObject({
+      skip: false, private: false, contraAccount: "70101", matched: true,
     });
     // Short token "AWS" must NOT falsely match "Laws GmbH"
-    expect(resolve({ partner_name: "Laws Consulting GmbH", amount_cents: -10000 })).toEqual({
-      skip: false, private: false,
+    expect(resolve({ partner_name: "Laws Consulting GmbH", amount_cents: -10000 })).toMatchObject({
+      skip: false, private: false, matched: false,
     });
-    expect(resolve({ partner_name: "CLAUDE.AI SUBSCRIPTION", amount_cents: -2000 })).toEqual({
-      skip: false, private: false, contraAccount: "70102",
+    expect(resolve({ partner_name: "CLAUDE.AI SUBSCRIPTION", amount_cents: -2000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "70102", matched: true,
     });
-    expect(resolve({ partner_name: "OPENAI *CHATGPT SUBSCR", amount_cents: -2000 })).toEqual({
-      skip: false, private: false, contraAccount: "70301",
+    expect(resolve({ partner_name: "OPENAI *CHATGPT SUBSCR", amount_cents: -2000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "70301", matched: true,
     });
-    expect(resolve({ partner_name: "DATEV eG", amount_cents: -3500 })).toEqual({
-      skip: false, private: false, contraAccount: "70401",
+    expect(resolve({ partner_name: "DATEV eG", amount_cents: -3500 })).toMatchObject({
+      skip: false, private: false, contraAccount: "70401", matched: true,
     });
-    expect(resolve({ partner_name: "Hetzner Online GmbH", amount_cents: -1990 })).toEqual({
-      skip: false, private: false, contraAccount: "70802",
+    expect(resolve({ partner_name: "Hetzner Online GmbH", amount_cents: -1990 })).toMatchObject({
+      skip: false, private: false, contraAccount: "70802", matched: true,
     });
-    expect(resolve({ partner_name: "Microsoft Ireland", amount_cents: -1500 })).toEqual({
-      skip: false, private: false, contraAccount: "71301",
+    expect(resolve({ partner_name: "Microsoft Ireland", amount_cents: -1500 })).toMatchObject({
+      skip: false, private: false, contraAccount: "71301", matched: true,
     });
-    expect(resolve({ partner_name: "STARLINK INTERNET", amount_cents: -5000 })).toEqual({
-      skip: false, private: false, contraAccount: "71801",
+    expect(resolve({ partner_name: "STARLINK INTERNET", amount_cents: -5000 })).toMatchObject({
+      skip: false, private: false, contraAccount: "71801", matched: true,
     });
 
     // Explicit per-transaction override beats rules and even IBAN-less skip
@@ -266,8 +266,8 @@ describe("Account resolution against kontenplan_steuerberaterin.csv", () => {
       type: "Debit Transfer",
       amount_cents: -5000,
       datev_account: "1590",
-    })).toEqual({
-      skip: false, private: false, contraAccount: "1590",
+    })).toMatchObject({
+      skip: false, private: false, contraAccount: "1590", matchSource: "manual",
     });
   });
 
@@ -347,5 +347,60 @@ describe("Account resolution against kontenplan_steuerberaterin.csv", () => {
     ];
     const hit = matchDatevRule(customRules, "Cloud", "", "outflow");
     expect(hit?.account_number).toBe("70101");
+  });
+
+  test("bank_booking_rules engine supports priority, regex, IBAN, reference, type, direction & template", () => {
+    const bookingRules = [
+      { id: 1, priority: 10, name: "Miete IBAN", partner_iban: "DE89 3704 0044 0532 0130 00", payment_reference_pattern: "Miete", direction: "out" as const, contra_account: "4210", bu_key: "9", booking_text_template: "Miete Büro {month}", active: 1 },
+      { id: 2, priority: 20, name: "AWS Regex", partner_name_pattern: "Amazon|AWS", partner_match_mode: "regex" as const, transaction_type: "Presentment", direction: "out" as const, contra_account: "70101", bu_key: "", active: 1 },
+      { id: 3, priority: 900, name: "Alle Eingänge", direction: "in" as const, contra_account: "10001", bu_key: "", active: 1 },
+    ];
+    const r1 = resolveBankAccounts({
+      partner_name: "Pontarius",
+      partner_iban: "DE89370400440532013000",
+      type: "Direct Debit",
+      reference: "Miete 10/2026",
+      booking_date: "2026-10-05",
+      amount_cents: -83300,
+      privateAccounts: "",
+      bookingRules,
+    });
+    expect(r1).toMatchObject({ contraAccount: "4210", buKey: "9", bookingText: "Miete Büro 2026-10", matched: true, matchSource: "rule", ruleId: 1 });
+
+    const r2 = resolveBankAccounts({
+      partner_name: "AWS EMEA",
+      partner_iban: null,
+      type: "Presentment",
+      reference: "",
+      booking_date: "2026-10-06",
+      amount_cents: -9900,
+      privateAccounts: "",
+      bookingRules,
+    });
+    expect(r2).toMatchObject({ contraAccount: "70101", matched: true, ruleId: 2 });
+
+    // Catch-all inflow rule yields to contact Debitor 10801 when known, catches unknown customer inflows as 10001
+    const rKnown = resolveBankAccounts({
+      partner_name: "Haider Solutions GmbH & Co KG",
+      partner_iban: "DE11",
+      type: "Credit Transfer",
+      reference: "RE-1",
+      amount_cents: 100000,
+      privateAccounts: "",
+      bookingRules,
+      customers: [{ id: 5, name: "Haider Solutions GmbH & Co KG", type: "kunde", datev_account: "10801" }],
+    });
+    expect(rKnown).toMatchObject({ contraAccount: "10801", matchSource: "contact", matched: true });
+
+    const rUnknownIn = resolveBankAccounts({
+      partner_name: "Neukunde AG",
+      partner_iban: "DE22",
+      type: "Credit Transfer",
+      reference: "RE-2",
+      amount_cents: 50000,
+      privateAccounts: "",
+      bookingRules,
+    });
+    expect(rUnknownIn).toMatchObject({ contraAccount: "10001", matchSource: "rule", matched: true });
   });
 });

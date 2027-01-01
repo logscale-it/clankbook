@@ -20,6 +20,7 @@ const ALLOWED_COLUMNS = [
   "website",
   "type",
   "datev_account",
+  "default_contra_account",
   "datev_bu_key",
 ] as const;
 
@@ -69,8 +70,8 @@ export async function createCustomer(data: CreateCustomer): Promise<number> {
   if (cloud()) return remote.create(data);
   const db = await getDb();
   const result = await db.execute(
-    `INSERT INTO customers (company_id, customer_number, name, contact_name, email, phone, street, postal_code, city, country_code, vat_id, website, type, datev_account, datev_bu_key)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    `INSERT INTO customers (company_id, customer_number, name, contact_name, email, phone, street, postal_code, city, country_code, vat_id, website, type, datev_account, default_contra_account, datev_bu_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [
       data.company_id,
       data.customer_number,
@@ -86,7 +87,8 @@ export async function createCustomer(data: CreateCustomer): Promise<number> {
       data.website,
       data.type,
       data.datev_account ?? null,
-      data.datev_bu_key ?? null,
+      data.default_contra_account ?? null,
+      data.datev_bu_key ?? data.default_bu_key ?? null,
     ],
   );
   return result.lastInsertId!;
@@ -96,8 +98,12 @@ export async function updateCustomer(
   id: number,
   data: UpdateCustomer,
 ): Promise<void> {
-  if (cloud()) return remote.update(id, data);
-  const fields = safeFields(data, ALLOWED_COLUMNS);
+  const normalized: UpdateCustomer =
+    "default_bu_key" in data && !("datev_bu_key" in data)
+      ? { ...data, datev_bu_key: data.default_bu_key }
+      : data;
+  if (cloud()) return remote.update(id, normalized);
+  const fields = safeFields(normalized, ALLOWED_COLUMNS);
   if (fields.length === 0) return;
 
   const sets = fields.map(([key], i) => `${key} = $${i + 1}`);

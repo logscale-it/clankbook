@@ -2,6 +2,7 @@ import { test, expect, describe } from "bun:test";
 import {
   generateDatevBuchungsstapel,
   encodeCp1252,
+  validateDatevExport,
   type DatevBooking,
   type DatevExportOptions,
 } from "../../../src/lib/csv/datev-csv";
@@ -33,7 +34,7 @@ function lines(csv: string): string[] {
 describe("DATEV Buchungsstapel generator", () => {
   test("EXTF header carries format, consultant/client, fiscal year and SKR", () => {
     const header = lines(generateDatevBuchungsstapel([], OPTS))[0];
-    expect(header.startsWith('"EXTF";700;21;"Buchungsstapel";12;')).toBe(true);
+    expect(header.startsWith('"EXTF";700;21;"Buchungsstapel";13;')).toBe(true);
     const fields = header.split(";");
     expect(fields[5]).toBe("20260715123045123"); // created-at timestamp
     expect(fields[10]).toBe("1001"); // Beraternummer
@@ -141,6 +142,62 @@ describe("DATEV Buchungsstapel generator", () => {
     expect(csv.charCodeAt(0)).not.toBe(0xfeff);
     expect(csv.endsWith("\r\n")).toBe(true);
     expect(csv.split("\r\n")).toHaveLength(4); // header, captions, row, ""
+  });
+
+  test("monthly export carries month bounds, custom accountLength, fiscalYearStart and batchLabel", () => {
+    const csv = generateDatevBuchungsstapel([revenue({ date: "2026-02-10" })], {
+      ...OPTS,
+      from: "2026-02-01",
+      to: "2026-02-28",
+      accountLength: 5,
+      fiscalYearStart: "04-01",
+    });
+    const h = lines(csv)[0].split(";");
+    expect(h[4]).toBe("13");
+    expect(h[12]).toBe("20250401"); // Feb 2026 falls in fiscal year starting April 2025
+    expect(h[13]).toBe("5");
+    expect(h[14]).toBe("20260201");
+    expect(h[15]).toBe("20260228");
+    expect(h[16]).toBe('"Clankbook 2026-02"');
+  });
+
+  test("validateDatevExport detects blocking errors, warnings, and computes Kontrollsumme", () => {
+    const bad = validateDatevExport(
+      [
+        { grossCents: 0, taxRate: 0, date: "2026-10-01", documentNumber: "", text: "Null", kind: "bank" },
+        { grossCents: -5000, taxRate: 0, date: "2026-10-02", documentNumber: "", text: "BadAcc", kind: "bank", contraAccount: "99", buKey: "abc" },
+      ],
+      { consultantNumber: "", clientNumber: "", skr: "03", accountLength: 4 },
+    );
+    expect(bad.valid).toBe(false);
+    expect(bad.errors.map((e) => e.code)).toEqual([
+      "missing_consultant_number",
+      "missing_client_number",
+      "invalid_contra_account",
+      "invalid_bu_key",
+    ]);
+    expect(bad.warnings.map((w) => w.code)).toEqual(["zero_amount"]);
+
+    const ok = validateDatevExport(
+      [
+        { grossCents: 119000, taxRate: 0, date: "2026-10-01", documentNumber: "", text: "Kunde", kind: "bank", contraAccount: "10001" },
+        { grossCents: -83300, taxRate: 0, date: "2026-10-02", documentNumber: "", text: "Miete", kind: "bank", contraAccount: "4210", buKey: "9" },
+        { grossCents: -1000, taxRate: 0, date: "2026-10-03", documentNumber: "", text: "Unklar", kind: "bank", unmatched: true },
+      ],
+      { consultantNumber: "419110", clientNumber: "10427", skr: "03", accountLength: 4 },
+    );
+    expect(ok.valid).toBe(true);
+    expect(ok.warnings.map((w) => w.code)).toEqual(["unmatched_bank_row"]);
+    expect(ok.summary).toMatchObject({
+      totalBookings: 3,
+      bankCount: 3,
+      unmatchedBankCount: 1,
+      bankInflowCents: 119000,
+      bankOutflowCents: 84300,
+      bankNetCents: 34700,
+      debitCents: 119000,
+      creditCents: 84300,
+    });
   });
 });
 

@@ -32,6 +32,7 @@
 		website: string;
 		type: string;
 		datevAccount: string;
+		defaultContraAccount: string;
 		datevBuKey: string;
 	};
 
@@ -58,6 +59,7 @@
 		website: '',
 		type: 'kunde',
 		datevAccount: '',
+		defaultContraAccount: '',
 		datevBuKey: ''
 	});
 
@@ -91,6 +93,11 @@
 			? t('settings.datevAccountInvalid')
 			: ''
 	);
+	const defaultContraError = $derived(
+		form.defaultContraAccount.trim() && !isValidDatevAccount(form.defaultContraAccount)
+			? t('settings.datevAccountInvalid')
+			: ''
+	);
 	const datevBuError = $derived(
 		form.datevBuKey.trim() && !isValidDatevBuKey(form.datevBuKey)
 			? t('settings.datevAccountBuInvalid')
@@ -98,6 +105,11 @@
 	);
 	const editDatevAccountError = $derived(
 		editForm.datevAccount.trim() && !isValidDatevAccount(editForm.datevAccount)
+			? t('settings.datevAccountInvalid')
+			: ''
+	);
+	const editDefaultContraError = $derived(
+		editForm.defaultContraAccount.trim() && !isValidDatevAccount(editForm.defaultContraAccount)
 			? t('settings.datevAccountInvalid')
 			: ''
 	);
@@ -164,7 +176,8 @@
 			website: customer.website ?? '',
 			type: customer.type ?? 'kunde',
 			datevAccount: customer.datev_account ?? '',
-			datevBuKey: customer.datev_bu_key ?? ''
+			defaultContraAccount: customer.default_contra_account ?? '',
+			datevBuKey: customer.datev_bu_key ?? customer.default_bu_key ?? ''
 		};
 	}
 
@@ -196,6 +209,7 @@
 			website: form.website.trim() || null,
 			type: form.type,
 			datev_account: form.datevAccount.trim() || null,
+			default_contra_account: form.defaultContraAccount.trim() || null,
 			datev_bu_key: form.datevBuKey.trim() || null
 		});
 
@@ -229,6 +243,7 @@
 			website: editForm.website.trim() || null,
 			type: editForm.type,
 			datev_account: editForm.datevAccount.trim() || null,
+			default_contra_account: editForm.defaultContraAccount.trim() || null,
 			datev_bu_key: editForm.datevBuKey.trim() || null
 		});
 		cancelEdit();
@@ -349,13 +364,14 @@
 			<TextInput bind:value={form.vatId} label={t('companies.vatId')} placeholder="DE123456789" error={vatIdError} />
 			<TextInput bind:value={form.website} label={t('companies.website')} placeholder="firma.de" />
 			<TextInput bind:value={form.datevAccount} label={t('companies.datevAccount')} placeholder={t('companies.datevAccountPlaceholder')} list="customer-datev-accounts" error={datevAccountError} />
+			<TextInput bind:value={form.defaultContraAccount} label={t('companies.datevContraAccount')} placeholder={t('companies.datevContraAccountPlaceholder')} list="customer-datev-accounts" error={defaultContraError} />
 			<TextInput bind:value={form.datevBuKey} label={t('companies.datevBuKey')} placeholder={t('companies.datevBuKeyPlaceholder')} error={datevBuError} />
 		</div>
 		<div class="flex justify-end">
 			<button
 				type="button"
 				onclick={addCustomer}
-				disabled={saving || !form.name.trim() || !!vatIdError || !!datevAccountError || !!datevBuError}
+				disabled={saving || !form.name.trim() || !!vatIdError || !!datevAccountError || !!defaultContraError || !!datevBuError}
 				class="btn-primary"
 			>
 				{saving ? t('common.saving') : t('companies.saveCompany')}
@@ -447,12 +463,13 @@
 										<div class="px-3 py-2"><input bind:value={editForm.phone} aria-label={t('companies.phone')} class="input-base input-valid rounded-lg px-2 py-1" /></div>
 										<div class="px-3 py-2"><input bind:value={editForm.vatId} aria-label={t('companies.vatId')} title={editVatIdError} aria-invalid={editVatIdError ? 'true' : undefined} class="input-base rounded-lg px-2 py-1 {editVatIdError ? 'input-error' : 'input-valid'}" /></div>
 										<div class="px-3 py-2"><input bind:value={editForm.website} aria-label={t('companies.website')} class="input-base input-valid rounded-lg px-2 py-1" /></div>
-										<div class="flex gap-1 px-3 py-2">
-											<input bind:value={editForm.datevAccount} aria-label={t('companies.datevAccount')} list="customer-datev-accounts" title={editDatevAccountError} aria-invalid={editDatevAccountError ? 'true' : undefined} placeholder="10801" class="input-base w-20 rounded-lg px-2 py-1 text-xs tabular-nums {editDatevAccountError ? 'input-error' : 'input-valid'}" />
-											<input bind:value={editForm.datevBuKey} aria-label={t('companies.datevBuKey')} title={editDatevBuError} aria-invalid={editDatevBuError ? 'true' : undefined} placeholder="BU" class="input-base w-12 rounded-lg px-2 py-1 text-xs tabular-nums {editDatevBuError ? 'input-error' : 'input-valid'}" />
+										<div class="flex flex-wrap gap-1 px-3 py-2">
+											<input bind:value={editForm.datevAccount} aria-label={t('companies.datevAccount')} list="customer-datev-accounts" title={editDatevAccountError} aria-invalid={editDatevAccountError ? 'true' : undefined} placeholder="10801" class="input-base w-16 rounded-lg px-1.5 py-1 text-xs tabular-nums {editDatevAccountError ? 'input-error' : 'input-valid'}" />
+											<input bind:value={editForm.defaultContraAccount} aria-label={t('companies.datevContraAccount')} list="customer-datev-accounts" title={editDefaultContraError} aria-invalid={editDefaultContraError ? 'true' : undefined} placeholder="4920" class="input-base w-14 rounded-lg px-1.5 py-1 text-xs tabular-nums {editDefaultContraError ? 'input-error' : 'input-valid'}" />
+											<input bind:value={editForm.datevBuKey} aria-label={t('companies.datevBuKey')} title={editDatevBuError} aria-invalid={editDatevBuError ? 'true' : undefined} placeholder="BU" class="input-base w-10 rounded-lg px-1.5 py-1 text-xs tabular-nums {editDatevBuError ? 'input-error' : 'input-valid'}" />
 										</div>
 										<div class="flex justify-end gap-2 px-3 py-2 text-xs">
-											<button type="button" onclick={saveEdit} class="btn-primary px-2.5 py-1 text-xs" disabled={saving || !editForm.name.trim() || !!editVatIdError || !!editDatevAccountError || !!editDatevBuError}>{t('common.save')}</button>
+											<button type="button" onclick={saveEdit} class="btn-primary px-2.5 py-1 text-xs" disabled={saving || !editForm.name.trim() || !!editVatIdError || !!editDatevAccountError || !!editDefaultContraError || !!editDatevBuError}>{t('common.save')}</button>
 											<button type="button" onclick={cancelEdit} class="btn-secondary px-2.5 py-1 text-xs">{t('common.cancel')}</button>
 										</div>
 									{:else}
@@ -470,8 +487,8 @@
 										<div class="truncate px-3 py-2 text-xs tabular-nums">{customer.vat_id || '—'}</div>
 										<div class="truncate px-3 py-2" title={customer.website ?? ''}>{customer.website || '—'}</div>
 										<div class="truncate px-3 py-2 font-mono text-xs tabular-nums">
-											{#if customer.datev_account}
-												{customer.datev_account}{#if customer.datev_bu_key} <span class="text-zinc-400">(BU {customer.datev_bu_key})</span>{/if}
+											{#if customer.datev_account || customer.default_contra_account}
+												{[customer.datev_account, customer.default_contra_account].filter(Boolean).join(' / ')}{#if customer.datev_bu_key} <span class="text-zinc-400">(BU {customer.datev_bu_key})</span>{/if}
 											{:else}
 												—
 											{/if}

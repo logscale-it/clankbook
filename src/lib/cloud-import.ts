@@ -25,6 +25,7 @@ type Db = { select<T>(sql: string, params?: unknown[]): Promise<T> };
 export type ImportDocument = {
   settings?: Row;
   datev_accounts?: Row[];
+  bank_booking_rules?: Row[];
   vat_taxes: Row[];
   customers: Row[];
   projects: Row[];
@@ -34,7 +35,7 @@ export type ImportDocument = {
   recurring_entries: Row[];
 };
 export type ImportCounts = {
-  [K in Exclude<keyof ImportDocument, "settings" | "datev_accounts">]: number;
+  [K in Exclude<keyof ImportDocument, "settings" | "datev_accounts" | "bank_booking_rules">]: number;
 };
 
 /** Not transferred. */
@@ -89,6 +90,7 @@ export async function buildImport(db: Db): Promise<ImportDocument> {
   return {
     settings: inv || org ? { ...inv, ...org } : undefined,
     datev_accounts: await rows("datev_accounts"),
+    bank_booking_rules: await rows("bank_booking_rules"),
     vat_taxes: await sel("SELECT * FROM vat_taxes ORDER BY id"),
     customers: await rows("customers"),
     // Server keeps money in cents; the desktop has euros in hourly_rate.

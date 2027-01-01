@@ -124,7 +124,7 @@ describe("buildDatevExportZip", () => {
     expect(csvEntry.data[0]).toBe(0x22); // starts with '"', no UTF-8 BOM
     expect(csvEntry.data.includes(0x80)).toBe(true); // € encoded as Windows-1252 0x80
     const csvText = new TextDecoder("windows-1252").decode(csvEntry.data);
-    expect(csvText.startsWith('"EXTF";700;21;"Buchungsstapel";12;')).toBe(true);
+    expect(csvText.startsWith('"EXTF";700;21;"Buchungsstapel";13;')).toBe(true);
     expect(csvText).toContain(';"04";');
     expect(csvText).toContain('"RE-2026-001"');
     expect(csvText).toContain('"ER-77"');

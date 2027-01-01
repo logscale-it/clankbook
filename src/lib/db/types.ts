@@ -1,7 +1,30 @@
 import type {
+  BankRuleDirection,
+  BankRuleMatchMode,
   DatevAccountCategory,
   DatevDirection,
+  DatevTaxMethod,
 } from "$lib/datev/accounts";
+
+export interface BankBookingRule {
+  id: number;
+  company_id: number;
+  priority: number;
+  name: string;
+  partner_name_pattern: string;
+  partner_match_mode: BankRuleMatchMode;
+  partner_iban: string;
+  payment_reference_pattern: string;
+  transaction_type: string;
+  direction: BankRuleDirection;
+  contra_account: string;
+  bu_key: string;
+  customer_id: number | null;
+  booking_text_template: string;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface DatevAccount {
   id: number;
@@ -52,7 +75,9 @@ export interface Customer {
   website: string | null;
   type: string;
   datev_account?: string | null;
+  default_contra_account?: string | null;
   datev_bu_key?: string | null;
+  default_bu_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -200,6 +225,9 @@ export interface OrganizationSettings {
   datev_consultant_number: string;
   datev_client_number: string;
   datev_skr: string;
+  datev_account_length?: number;
+  datev_fiscal_year_start?: string;
+  datev_tax_method?: DatevTaxMethod;
   datev_private_accounts: string;
   datev_default_accounts?: string;
   created_at: string;

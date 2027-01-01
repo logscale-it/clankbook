@@ -68,11 +68,14 @@ test("organisation settings merge company + settings and map field names", async
   ).toBe(false);
   expect(settings.path).toBe("/api/settings");
   expect(Object.keys(settings.body).sort()).toEqual([
+    "datev_account_length",
     "datev_client_number",
     "datev_consultant_number",
     "datev_default_accounts",
+    "datev_fiscal_year_start",
     "datev_private_accounts",
     "datev_skr",
+    "datev_tax_method",
     "default_legal_country",
     "default_locale",
     "einvoice_format",

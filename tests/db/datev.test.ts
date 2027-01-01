@@ -6,6 +6,7 @@ import * as invoices from "../../src/lib/db/invoices";
 import * as items from "../../src/lib/db/invoice-items";
 import * as ii from "../../src/lib/db/incoming-invoices";
 import * as datevAccounts from "../../src/lib/db/datev-accounts";
+import * as bankRulesDb from "../../src/lib/db/bank-booking-rules";
 import * as bankTx from "../../src/lib/db/bank-transactions";
 import * as settings from "../../src/lib/db/settings";
 import { getDatevBookingRows } from "../../src/lib/db/datev";
@@ -269,5 +270,54 @@ Sonstige,Durchlaufende Posten,1590,,Fibu,Klärung
       '5,00;"S";"EUR";;;;1200;2709;;1311;"";;;"N26 Cashback"',
       '77,00;"H";"EUR";;;;1200;1590;;1411;"";;;"Unklarer Posten Klärung"',
     ]);
+  });
+
+  test("bank_booking_rules CRUD, contact default_contra_account, and monthly range export", async () => {
+    const { companyId } = await seedCompany();
+    const ruleId = await bankRulesDb.createBankBookingRule({
+      company_id: companyId,
+      priority: 10,
+      name: "Miete Pontarius",
+      partner_name_pattern: "Pontarius",
+      partner_match_mode: "contains",
+      partner_iban: "",
+      payment_reference_pattern: "Miete",
+      transaction_type: "",
+      direction: "out",
+      contra_account: "4210",
+      bu_key: "9",
+      customer_id: null,
+      booking_text_template: "Miete {month}",
+      active: 1,
+    });
+    expect(ruleId).toBeGreaterThan(0);
+    await bankRulesDb.updateBankBookingRule(ruleId, { priority: 5 });
+    const rules = await bankRulesDb.listBankBookingRules(companyId);
+    expect(rules).toHaveLength(1);
+    expect(rules[0].priority).toBe(5);
+
+    const vodafoneId = await customers.createCustomer({
+      company_id: companyId, customer_number: null, name: "Vodafone GmbH",
+      contact_name: null, email: null, phone: null, street: null, postal_code: null,
+      city: null, country_code: "DE", vat_id: null, website: null, type: "lieferant",
+      datev_account: null, default_contra_account: "4920", datev_bu_key: "9",
+    });
+    expect(vodafoneId).toBeGreaterThan(0);
+
+    const bankCsv = `"Booking Date","Value Date","Partner Name","Partner Iban",Type,"Payment Reference","Account Name","Amount (EUR)"
+2026-10-05,2026-10-05,"Pontarius Immobilien",DE11,"Direct Debit","Miete 10/2026",Konto,-833.00
+2026-10-08,2026-10-08,"Vodafone GmbH",DE12,"Direct Debit","Mobil",Konto,-49.99
+2026-11-01,2026-11-01,"Pontarius Immobilien",DE11,"Direct Debit","Miete 11/2026",Konto,-833.00
+`;
+    await bankTx.importBankTransactions(companyId, parseBankCsv(bankCsv));
+
+    // Only October rows are included when requesting { from: "2026-10-01", to: "2026-10-31" }
+    const octRows = await getDatevBookingRows(companyId, { from: "2026-10-01", to: "2026-10-31" });
+    expect(octRows).toHaveLength(2);
+    expect(octRows[0]).toMatchObject({ grossCents: -83300, contraAccount: "4210", buKey: "9", text: "Miete 2026-10" });
+    expect(octRows[1]).toMatchObject({ grossCents: -4999, contraAccount: "4920", buKey: "9" });
+
+    await bankRulesDb.deleteBankBookingRule(ruleId);
+    expect(await bankRulesDb.listBankBookingRules(companyId)).toHaveLength(0);
   });
 });

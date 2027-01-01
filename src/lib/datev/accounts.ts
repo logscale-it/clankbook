@@ -16,6 +16,9 @@ export type DatevAccountCategory =
   | "sonstige";
 
 export type DatevDirection = "any" | "inflow" | "outflow";
+export type DatevTaxMethod = "soll" | "ist";
+export type BankRuleDirection = "any" | "in" | "out";
+export type BankRuleMatchMode = "contains" | "regex";
 
 export const DATEV_ACCOUNT_CATEGORIES: readonly DatevAccountCategory[] = [
   "debitoren",
@@ -33,6 +36,22 @@ export const DATEV_DIRECTIONS: readonly DatevDirection[] = [
   "outflow",
 ] as const;
 
+export const DATEV_TAX_METHODS: readonly DatevTaxMethod[] = [
+  "soll",
+  "ist",
+] as const;
+
+export const BANK_RULE_DIRECTIONS: readonly BankRuleDirection[] = [
+  "any",
+  "in",
+  "out",
+] as const;
+
+export const BANK_RULE_MATCH_MODES: readonly BankRuleMatchMode[] = [
+  "contains",
+  "regex",
+] as const;
+
 export interface DatevAccountRule {
   account_number: string;
   name: string;
@@ -44,12 +63,30 @@ export interface DatevAccountRule {
   active?: number;
 }
 
+export interface BankBookingRuleInput {
+  id?: number;
+  priority?: number;
+  name?: string;
+  partner_name_pattern?: string;
+  partner_match_mode?: BankRuleMatchMode;
+  partner_iban?: string;
+  payment_reference_pattern?: string;
+  transaction_type?: string;
+  direction?: BankRuleDirection;
+  contra_account?: string;
+  bu_key?: string;
+  customer_id?: number | null;
+  booking_text_template?: string;
+  active?: number;
+}
+
 export interface DatevAccountDefaults {
   bank?: string;
   receivables?: string;
   payables?: string;
   privateOut?: string;
   privateIn?: string;
+  clearing?: string;
   expense?: string;
   revenue19?: string;
   revenue7?: string;
@@ -63,6 +100,7 @@ export const DATEV_DEFAULT_ACCOUNT_KEYS: readonly (keyof DatevAccountDefaults)[]
     "payables",
     "privateOut",
     "privateIn",
+    "clearing",
     "expense",
     "revenue19",
     "revenue7",
@@ -75,6 +113,7 @@ export interface ResolvedDatevAccounts {
   payables: string;
   privateOut: string;
   privateIn: string;
+  clearing: string;
   expense: string;
   revenue: Record<number, string>;
 }
@@ -86,6 +125,7 @@ export const BASE_DATEV_ACCOUNTS: Record<"03" | "04", ResolvedDatevAccounts> = {
     bank: "1200",
     privateOut: "1800",
     privateIn: "1890",
+    clearing: "1590",
     expense: "4900",
     revenue: { 19: "8400", 7: "8300", 0: "8120" },
   },
@@ -95,6 +135,7 @@ export const BASE_DATEV_ACCOUNTS: Record<"03" | "04", ResolvedDatevAccounts> = {
     bank: "1800",
     privateOut: "2100",
     privateIn: "2180",
+    clearing: "1370",
     expense: "6300",
     revenue: { 19: "4400", 7: "4300", 0: "4120" },
   },
@@ -173,9 +214,117 @@ export function isValidDatevBuKey(v: string | null | undefined): boolean {
   return typeof v === "string" && /^\d{1,3}$/.test(v.trim());
 }
 
+export function isValidAccountLength(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 4 && v <= 8;
+}
+
+export function isValidFiscalYearStart(v: unknown): v is string {
+  if (typeof v !== "string" || !/^\d{2}-\d{2}$/.test(v.trim())) return false;
+  const [mm, dd] = v.trim().split("-").map(Number) as [number, number];
+  const d = new Date(Date.UTC(2024, mm - 1, dd));
+  return d.getUTCMonth() === mm - 1 && d.getUTCDate() === dd;
+}
+
+export function isValidAccountForLength(
+  accountNumber: string,
+  accountLength = 4,
+): boolean {
+  const s = accountNumber.trim();
+  if (!/^\d{4,9}$/.test(s)) return false;
+  return s.length === accountLength || (s.length >= accountLength + 1 && s.length <= 9);
+}
+
 /** With Sachkontenlänge = 4, 5+ digit numbers are Personenkonten (Debitoren / Kreditoren). */
-export function isPersonalAccount(accountNumber: string): boolean {
-  return /^\d{5,9}$/.test(accountNumber.trim());
+export function isPersonalAccount(
+  accountNumber: string,
+  accountLength = 4,
+): boolean {
+  const s = accountNumber.trim();
+  return /^\d{5,9}$/.test(s) && s.length > accountLength;
+}
+
+export function computeFiscalYearStart(
+  fromIso: string,
+  fiscalYearStart = "01-01",
+): string {
+  const fy = isValidFiscalYearStart(fiscalYearStart)
+    ? fiscalYearStart.trim()
+    : "01-01";
+  const year = Number(fromIso.slice(0, 4));
+  const mmdd = fromIso.slice(5, 10);
+  const fyYear = mmdd < fy ? year - 1 : year;
+  return `${fyYear}${fy.replace("-", "")}`;
+}
+
+export interface ParsedDatevPeriod {
+  period: string;
+  from: string;
+  to: string;
+  year: number;
+  fileName: string;
+  batchLabel: string;
+}
+
+export function parseDatevPeriod(raw: unknown): ParsedDatevPeriod | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  const mMonth = s.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (mMonth) {
+    const year = Number(mMonth[1]);
+    const month = Number(mMonth[2]);
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const mm = String(month).padStart(2, "0");
+    return {
+      period: s,
+      from: `${year}-${mm}-01`,
+      to: `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
+      year,
+      fileName: `EXTF_Buchungsstapel_${s}.csv`,
+      batchLabel: `Clankbook ${s}`,
+    };
+  }
+  const mQuarter = s.match(/^(\d{4})-Q([1-4])$/);
+  if (mQuarter) {
+    const year = Number(mQuarter[1]);
+    const q = Number(mQuarter[2]);
+    const startMonth = (q - 1) * 3 + 1;
+    const endMonth = q * 3;
+    const lastDay = new Date(Date.UTC(year, endMonth, 0)).getUTCDate();
+    return {
+      period: s,
+      from: `${year}-${String(startMonth).padStart(2, "0")}-01`,
+      to: `${year}-${String(endMonth).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+      year,
+      fileName: `EXTF_Buchungsstapel_${s}.csv`,
+      batchLabel: `Clankbook ${s}`,
+    };
+  }
+  const mYear = s.match(/^(\d{4})$/);
+  if (mYear) {
+    const year = Number(mYear[1]);
+    if (year < 1900 || year > 9999) return null;
+    return {
+      period: s,
+      from: `${year}-01-01`,
+      to: `${year}-12-31`,
+      year,
+      fileName: `EXTF_Buchungsstapel_${year}.csv`,
+      batchLabel: `Clankbook ${year}`,
+    };
+  }
+  return null;
+}
+
+export function periodLabelForRange(from: string, to: string): string {
+  const year = from.slice(0, 4);
+  if (from === `${year}-01-01` && to === `${year}-12-31`) return year;
+  if (from.slice(0, 7) === to.slice(0, 7)) {
+    const y = Number(year);
+    const m = Number(from.slice(5, 7));
+    const lastDay = String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0");
+    if (from.endsWith("-01") && to.endsWith(`-${lastDay}`)) return from.slice(0, 7);
+  }
+  return `${from}_${to}`;
 }
 
 export function cleanAccount(v: string | null | undefined): string {
@@ -242,6 +391,7 @@ export function resolveDatevAccounts(
     payables: cleanAccount(defaults.payables) || base.payables,
     privateOut: cleanAccount(defaults.privateOut) || base.privateOut,
     privateIn: cleanAccount(defaults.privateIn) || base.privateIn,
+    clearing: cleanAccount(defaults.clearing) || base.clearing,
     expense: cleanAccount(defaults.expense) || base.expense,
     revenue: {
       19: cleanAccount(defaults.revenue19) || base.revenue[19],
@@ -268,6 +418,139 @@ function termMatches(haystackNorm: string, termNorm: string): boolean {
     return padded.includes(` ${termNorm} `);
   }
   return haystackNorm.includes(termNorm);
+}
+
+const UNSAFE_REGEX = /\([^)]*[+*][^)]*\)[+*?]|\(\?/;
+
+export function isValidRegexPattern(pattern: string): boolean {
+  if (pattern.length > 200 || UNSAFE_REGEX.test(pattern)) return false;
+  try {
+    new RegExp(pattern, "i");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeRegexTest(pattern: string, input: string): boolean {
+  if (!pattern || !isValidRegexPattern(pattern)) return false;
+  try {
+    return new RegExp(pattern, "i").test(input);
+  } catch {
+    return false;
+  }
+}
+
+export function isSpecificBankRule(rule: BankBookingRuleInput): boolean {
+  return Boolean(
+    rule.partner_name_pattern?.trim() ||
+      rule.partner_iban?.trim() ||
+      rule.payment_reference_pattern?.trim() ||
+      rule.transaction_type?.trim(),
+  );
+}
+
+function textMatchesPattern(
+  rawText: string,
+  rawPattern: string,
+  mode: BankRuleMatchMode,
+): boolean {
+  const pat = rawPattern.trim();
+  if (!pat) return true;
+  if (mode === "regex") return safeRegexTest(pat, rawText);
+  if (pat.length >= 3 && pat.startsWith("/") && pat.endsWith("/")) {
+    return safeRegexTest(pat.slice(1, -1), rawText);
+  }
+  const lowerText = rawText.toLowerCase();
+  const normText = normalizeMatchText(rawText);
+  const terms = pat
+    .split(/[,;|]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  for (const t of terms) {
+    if (lowerText.includes(t.toLowerCase())) return true;
+    const nt = normalizeMatchText(t);
+    if (nt && termMatches(normText, nt)) return true;
+  }
+  return false;
+}
+
+export function matchBankBookingRule(
+  rules: readonly BankBookingRuleInput[],
+  tx: {
+    partner_name: string;
+    partner_iban: string | null;
+    type: string;
+    reference: string;
+    amount_cents: number;
+  },
+  filter: "specific" | "catchall" | "all" = "all",
+): BankBookingRuleInput | null {
+  if (!rules.length) return null;
+  const dir: "in" | "out" = tx.amount_cents > 0 ? "in" : "out";
+  const txIban = (tx.partner_iban ?? "").replaceAll(" ", "").toUpperCase();
+  const txType = tx.type.trim().toLowerCase();
+
+  const ordered = [...rules]
+    .map((r, idx) => ({ r, idx }))
+    .filter(({ r }) => {
+      if (r.active === 0) return false;
+      const spec = isSpecificBankRule(r);
+      if (filter === "specific" && !spec) return false;
+      if (filter === "catchall" && spec) return false;
+      return true;
+    })
+    .sort((a, b) => (a.r.priority ?? 100) - (b.r.priority ?? 100) || a.idx - b.idx);
+
+  for (const { r } of ordered) {
+    const rDir = r.direction ?? "any";
+    if (rDir !== "any" && rDir !== dir) continue;
+
+    const mode: BankRuleMatchMode = r.partner_match_mode === "regex" ? "regex" : "contains";
+    if (r.partner_name_pattern?.trim()) {
+      if (!textMatchesPattern(tx.partner_name, r.partner_name_pattern, mode)) continue;
+    }
+    if (r.partner_iban?.trim()) {
+      const ruleIban = r.partner_iban.replaceAll(" ", "").toUpperCase();
+      if (!txIban || (txIban !== ruleIban && !txIban.includes(ruleIban))) continue;
+    }
+    if (r.payment_reference_pattern?.trim()) {
+      if (!textMatchesPattern(tx.reference, r.payment_reference_pattern, mode)) continue;
+    }
+    if (r.transaction_type?.trim()) {
+      const want = r.transaction_type.trim().toLowerCase();
+      if (!txType.includes(want)) continue;
+    }
+    return r;
+  }
+  return null;
+}
+
+export function renderBookingText(
+  template: string | null | undefined,
+  tx: {
+    partner_name: string;
+    reference: string;
+    type?: string;
+    booking_date?: string;
+    partner_iban?: string | null;
+  },
+): string {
+  const tpl = (template ?? "").trim();
+  if (!tpl) {
+    return [tx.partner_name, tx.reference].filter(Boolean).join(" ").slice(0, 60);
+  }
+  const date = tx.booking_date ?? "";
+  const rendered = tpl
+    .replaceAll("{partner}", tx.partner_name ?? "")
+    .replaceAll("{reference}", tx.reference ?? "")
+    .replaceAll("{type}", tx.type ?? "")
+    .replaceAll("{date}", date)
+    .replaceAll("{month}", date.slice(0, 7))
+    .replaceAll("{iban}", tx.partner_iban ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return rendered.slice(0, 60);
 }
 
 /**
@@ -329,10 +612,13 @@ export function matchDatevRule(
 }
 
 export interface PartnerAccountInfo {
+  id?: number;
   name: string;
   type: string;
   datev_account?: string | null;
+  default_contra_account?: string | null;
   datev_bu_key?: string | null;
+  default_bu_key?: string | null;
 }
 
 const LEGAL_SUFFIX_RE =
@@ -355,7 +641,7 @@ export function matchPartnerAccount(
   let bestScore = -1;
 
   for (const c of customers) {
-    const acc = cleanAccount(c.datev_account);
+    const acc = cleanAccount(c.datev_account) || cleanAccount(c.default_contra_account);
     if (!acc) continue;
     // Direction compatibility: inflows match Kunden (or Debitor accounts 10000-69999),
     // outflows match Lieferanten (or Kreditor/expense accounts).
@@ -423,17 +709,23 @@ export function resolveExpenseAccounts(opts: {
   invoiceAccount?: string | null;
   invoiceBuKey?: string | null;
   supplierAccount?: string | null;
+  supplierContraAccount?: string | null;
+  supplierBuKey?: string | null;
+  accountLength?: number;
   rules?: readonly DatevAccountRule[];
 }): { account?: string; contraAccount?: string; buKey?: string } {
   const result: { account?: string; contraAccount?: string; buKey?: string } =
     {};
 
+  const accLen = opts.accountLength ?? 4;
   const supAcc = cleanAccount(opts.supplierAccount);
+  const supContra = cleanAccount(opts.supplierContraAccount);
+  const supBu = cleanBuKey(opts.supplierBuKey);
   const invAcc = cleanAccount(opts.invoiceAccount);
   const invBu = cleanBuKey(opts.invoiceBuKey);
 
   // Konto (Payables / Kreditor): 5+-digit Personenkonto on supplier, else kreditoren rule.
-  if (supAcc && isPersonalAccount(supAcc)) {
+  if (supAcc && isPersonalAccount(supAcc, accLen)) {
     result.account = supAcc;
   } else if (opts.rules?.length) {
     const kreditorRule = matchDatevRule(
@@ -446,10 +738,12 @@ export function resolveExpenseAccounts(opts: {
     if (kreditorRule) result.account = kreditorRule.account_number.trim();
   }
 
-  // Gegenkonto (Expense / Aufwand): explicit invoice override > 4-digit Sachkonto on supplier > aufwand rule.
+  // Gegenkonto (Expense / Aufwand): explicit invoice override > supplier default_contra_account > 4-digit Sachkonto on supplier > aufwand rule.
   if (invAcc) {
     result.contraAccount = invAcc;
-  } else if (supAcc && !isPersonalAccount(supAcc)) {
+  } else if (supContra) {
+    result.contraAccount = supContra;
+  } else if (supAcc && !isPersonalAccount(supAcc, accLen)) {
     result.contraAccount = supAcc;
   } else if (opts.rules?.length) {
     const expenseRule = matchDatevRule(
@@ -462,20 +756,35 @@ export function resolveExpenseAccounts(opts: {
     if (expenseRule) result.contraAccount = expenseRule.account_number.trim();
   }
 
-  // Only an explicit invoice-level BU override replaces tax-rate-derived BU (prevents deducting
-  // Vorsteuer on 0% / reverse-charge incoming invoices).
   if (invBu) {
     result.buKey = invBu;
+  } else if (supContra && supBu) {
+    result.buKey = supBu;
   }
 
   return result;
 }
+
+export type BankMatchSource =
+  | "manual"
+  | "rule"
+  | "account_rule"
+  | "contact"
+  | "private"
+  | "skipped"
+  | "default";
 
 export interface BankBookingResolution {
   skip: boolean;
   private: boolean;
   contraAccount?: string;
   buKey?: string;
+  bookingText?: string;
+  matched?: boolean;
+  matchSource?: BankMatchSource;
+  ruleId?: number;
+  ruleName?: string;
+  customerId?: number;
 }
 
 const isIbanlessTransfer = (b: {
@@ -489,30 +798,78 @@ const privateNamesList = (setting: string): string[] =>
     .map((n) => n.trim().toLowerCase())
     .filter(Boolean);
 
+function resolveFromBookingRule(
+  rule: BankBookingRuleInput,
+  opts: {
+    partner_name: string;
+    partner_iban: string | null;
+    type: string;
+    reference: string;
+    booking_date?: string;
+    explicitBu: string;
+    customers?: readonly PartnerAccountInfo[];
+    accountLength: number;
+  },
+): BankBookingResolution | null {
+  let contra = cleanAccount(rule.contra_account);
+  let bu = opts.explicitBu || cleanBuKey(rule.bu_key);
+  const customerId = rule.customer_id ?? undefined;
+
+  if (!contra && customerId != null && opts.customers?.length) {
+    const linked = opts.customers.find((c) => c.id === customerId);
+    if (linked) {
+      const pAcc = cleanAccount(linked.datev_account);
+      const pContra = cleanAccount(linked.default_contra_account);
+      if (pAcc) {
+        contra = pAcc;
+        if (!bu && !isPersonalAccount(pAcc, opts.accountLength)) {
+          bu = cleanBuKey(linked.default_bu_key ?? linked.datev_bu_key);
+        }
+      } else if (pContra) {
+        contra = pContra;
+        if (!bu) bu = cleanBuKey(linked.default_bu_key ?? linked.datev_bu_key);
+      }
+    }
+  }
+  if (!contra) return null;
+  const bookingText = rule.booking_text_template?.trim()
+    ? renderBookingText(rule.booking_text_template, opts)
+    : undefined;
+  return {
+    skip: false,
+    private: false,
+    contraAccount: contra,
+    ...(bu ? { buKey: bu } : {}),
+    ...(bookingText ? { bookingText } : {}),
+    matched: true,
+    matchSource: "rule",
+    ...(rule.id != null ? { ruleId: rule.id } : {}),
+    ...(rule.name ? { ruleName: rule.name } : {}),
+    ...(customerId != null ? { customerId } : {}),
+  };
+}
+
 /**
  * Resolve Gegenkonto + BU-Schlüssel for an imported bank transaction.
- * Priority:
- *  1. Explicit override on the bank_transactions row (datev_account / datev_bu_key)
- *  2. Matching active rule in datev_accounts (direction-aware)
- *  3. Matching customer/supplier with datev_account set
- *  4. Owner's private accounts list (datev_private_accounts)
- *  5. IBAN-less transfer with no match -> skipped as internal Space move
- *  6. Default receivables (inflow) / payables (outflow) via datev-csv defaults
  */
 export function resolveBankAccounts(opts: {
   partner_name: string;
   partner_iban: string | null;
   type: string;
   reference: string;
+  booking_date?: string;
   amount_cents: number;
   datev_account?: string | null;
   datev_bu_key?: string | null;
   privateAccounts: string;
+  accountLength?: number;
+  bookingRules?: readonly BankBookingRuleInput[];
   rules?: readonly DatevAccountRule[];
   customers?: readonly PartnerAccountInfo[];
 }): BankBookingResolution {
   const direction: "inflow" | "outflow" =
     opts.amount_cents > 0 ? "inflow" : "outflow";
+  const accountLength = opts.accountLength ?? 4;
 
   const explicitAcc = cleanAccount(opts.datev_account);
   const explicitBu = cleanBuKey(opts.datev_bu_key);
@@ -522,7 +879,17 @@ export function resolveBankAccounts(opts: {
       private: false,
       contraAccount: explicitAcc,
       ...(explicitBu ? { buKey: explicitBu } : {}),
+      matched: true,
+      matchSource: "manual",
     };
+  }
+
+  if (opts.bookingRules?.length) {
+    const rule = matchBankBookingRule(opts.bookingRules, opts, "specific");
+    if (rule) {
+      const resolved = resolveFromBookingRule(rule, { ...opts, explicitBu, accountLength });
+      if (resolved) return resolved;
+    }
   }
 
   if (opts.rules?.length) {
@@ -539,6 +906,8 @@ export function resolveBankAccounts(opts: {
         private: rule.category === "privat",
         contraAccount: rule.account_number.trim(),
         ...(bu ? { buKey: bu } : {}),
+        matched: true,
+        matchSource: "account_rule",
       };
     }
   }
@@ -550,14 +919,31 @@ export function resolveBankAccounts(opts: {
       direction,
     );
     if (partner) {
-      const acc = cleanAccount(partner.datev_account);
-      const bu = explicitBu || cleanBuKey(partner.datev_bu_key);
-      if (acc) {
+      const pAcc = cleanAccount(partner.datev_account);
+      const pContra = cleanAccount(partner.default_contra_account);
+      const partnerBu = cleanBuKey(partner.default_bu_key ?? partner.datev_bu_key);
+      if (pAcc) {
+        const bu = explicitBu || (!isPersonalAccount(pAcc, accountLength) ? partnerBu : "");
         return {
           skip: false,
           private: false,
-          contraAccount: acc,
+          contraAccount: pAcc,
           ...(bu ? { buKey: bu } : {}),
+          matched: true,
+          matchSource: "contact",
+          ...(partner.id != null ? { customerId: partner.id } : {}),
+        };
+      }
+      if (pContra) {
+        const bu = explicitBu || partnerBu;
+        return {
+          skip: false,
+          private: false,
+          contraAccount: pContra,
+          ...(bu ? { buKey: bu } : {}),
+          matched: true,
+          matchSource: "contact",
+          ...(partner.id != null ? { customerId: partner.id } : {}),
         };
       }
     }
@@ -571,17 +957,29 @@ export function resolveBankAccounts(opts: {
       skip: false,
       private: true,
       ...(explicitBu ? { buKey: explicitBu } : {}),
+      matched: true,
+      matchSource: "private",
     };
   }
 
   if (isIbanlessTransfer(opts)) {
-    return { skip: true, private: false };
+    return { skip: true, private: false, matched: true, matchSource: "skipped" };
+  }
+
+  if (opts.bookingRules?.length) {
+    const catchAll = matchBankBookingRule(opts.bookingRules, opts, "catchall");
+    if (catchAll) {
+      const resolved = resolveFromBookingRule(catchAll, { ...opts, explicitBu, accountLength });
+      if (resolved) return resolved;
+    }
   }
 
   return {
     skip: false,
     private: false,
     ...(explicitBu ? { buKey: explicitBu } : {}),
+    matched: false,
+    matchSource: "default",
   };
 }
 

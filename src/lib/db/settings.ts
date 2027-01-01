@@ -50,6 +50,9 @@ const ORGANIZATION_DEFAULT: UpsertOrganizationSettings = {
   datev_consultant_number: "",
   datev_client_number: "",
   datev_skr: "03",
+  datev_account_length: 4,
+  datev_fiscal_year_start: "01-01",
+  datev_tax_method: "soll",
   datev_private_accounts: "",
   datev_default_accounts: "{}",
 };
@@ -77,6 +80,9 @@ const SETTINGS_KEYS = [
   "datev_consultant_number",
   "datev_client_number",
   "datev_skr",
+  "datev_account_length",
+  "datev_fiscal_year_start",
+  "datev_tax_method",
   "datev_private_accounts",
   "datev_default_accounts",
 ] as const;
@@ -104,7 +110,10 @@ async function getRemoteOrganization(): Promise<UpsertOrganizationSettings> {
   for (const k of Object.keys(org) as (keyof UpsertOrganizationSettings)[]) {
     const v = src[k];
     if (v == null) continue;
-    if (typeof v === "string") (org as any)[k] = v;
+    if (k === "datev_account_length") {
+      const n = Number(v);
+      org.datev_account_length = Number.isInteger(n) && n >= 4 && n <= 8 ? n : 4;
+    } else if (typeof v === "string") (org as any)[k] = v;
     else if (k === "registering_id" && v === 0) (org as any)[k] = "";
     else (org as any)[k] = String(v);
   }
@@ -132,6 +141,9 @@ async function saveRemoteOrganization({
   datev_consultant_number,
   datev_client_number,
   datev_skr,
+  datev_account_length,
+  datev_fiscal_year_start,
+  datev_tax_method,
   datev_private_accounts,
   datev_default_accounts,
   ...company
@@ -150,6 +162,9 @@ async function saveRemoteOrganization({
     datev_consultant_number,
     datev_client_number,
     datev_skr,
+    datev_account_length: datev_account_length ?? 4,
+    datev_fiscal_year_start: datev_fiscal_year_start || "01-01",
+    datev_tax_method: datev_tax_method === "ist" ? "ist" : "soll",
     datev_private_accounts,
     datev_default_accounts: datev_default_accounts || "{}",
   });
@@ -182,9 +197,17 @@ export async function readOrganizationSettings(
   if (!rows[0]) return { ...ORGANIZATION_DEFAULT };
   const { id: _, created_at: __, updated_at: ___, ...data } = rows[0];
   for (const key in data) {
-    if ((data as any)[key] == null) (data as any)[key] = "";
+    if (key === "datev_account_length") {
+      const n = Number((data as any)[key]);
+      (data as any)[key] = Number.isInteger(n) && n >= 4 && n <= 8 ? n : 4;
+    } else if ((data as any)[key] == null) {
+      (data as any)[key] = "";
+    }
   }
   if (!data.datev_default_accounts) data.datev_default_accounts = "{}";
+  if (!data.datev_fiscal_year_start) data.datev_fiscal_year_start = "01-01";
+  if (data.datev_tax_method !== "ist") data.datev_tax_method = "soll";
+  if (data.datev_account_length == null) data.datev_account_length = 4;
   return data;
 }
 
@@ -194,8 +217,8 @@ export async function saveOrganizationSettings(
   if (cloud()) return saveRemoteOrganization(data);
   const db = await getDb();
   await db.execute(
-    `INSERT INTO settings_organization (id, name, country, address, street, postal_code, city, email, phone_number, registering_id, bank_name, bank_iban, bank_account_holder, vatin, website, default_locale, default_legal_country, einvoice_format, datev_consultant_number, datev_client_number, datev_skr, datev_private_accounts, datev_default_accounts)
-		 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+    `INSERT INTO settings_organization (id, name, country, address, street, postal_code, city, email, phone_number, registering_id, bank_name, bank_iban, bank_account_holder, vatin, website, default_locale, default_legal_country, einvoice_format, datev_consultant_number, datev_client_number, datev_skr, datev_account_length, datev_fiscal_year_start, datev_tax_method, datev_private_accounts, datev_default_accounts)
+		 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		 ON CONFLICT(id) DO UPDATE SET
 		 name = excluded.name,
 		 country = excluded.country,
@@ -217,6 +240,9 @@ export async function saveOrganizationSettings(
 		 datev_consultant_number = excluded.datev_consultant_number,
 		 datev_client_number = excluded.datev_client_number,
 		 datev_skr = excluded.datev_skr,
+		 datev_account_length = excluded.datev_account_length,
+		 datev_fiscal_year_start = excluded.datev_fiscal_year_start,
+		 datev_tax_method = excluded.datev_tax_method,
 		 datev_private_accounts = excluded.datev_private_accounts,
 		 datev_default_accounts = excluded.datev_default_accounts,
 		 updated_at = CURRENT_TIMESTAMP`,
@@ -241,6 +267,9 @@ export async function saveOrganizationSettings(
       data.datev_consultant_number,
       data.datev_client_number,
       data.datev_skr,
+      data.datev_account_length ?? 4,
+      data.datev_fiscal_year_start || "01-01",
+      data.datev_tax_method === "ist" ? "ist" : "soll",
       data.datev_private_accounts,
       data.datev_default_accounts || "{}",
     ],

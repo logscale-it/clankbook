@@ -1,4 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { handle, type Cfg } from "../mcp";
 
 type ProjectRow = {
@@ -32,17 +35,132 @@ type TimeRow = {
 
 let projects: ProjectRow[] = [];
 let entries: TimeRow[] = [];
+let incomingInvoices: Record<string, any>[] = [];
+let companiesList: Record<string, any>[] = [];
+let datevSettings: Record<string, any> = {};
+let bookingRules: Record<string, any>[] = [];
 let nextId = 100;
 
 const server = Bun.serve({
   port: 0,
   async fetch(req) {
+    const { pathname } = new URL(req.url);
+    if (req.method === "GET" && pathname === "/api/reports/datev-download/signed-tok") {
+      return new Response('"EXTF";700;21;"Buchungsstapel";13;\r\n"Umsatz"\r\n833,00;"H";"EUR";;;;1200;4210;"9";0610;"";;;"Miete"\r\n', {
+        headers: { "content-type": "text/csv; charset=windows-1252" },
+      });
+    }
     if (req.headers.get("authorization") !== "Bearer bk.test-token") {
       return Response.json({ error: "unauthorized" }, { status: 401 });
     }
-    const { pathname } = new URL(req.url);
     if (req.method === "GET" && pathname === "/api/projects") {
       return Response.json(projects);
+    }
+    if (req.method === "GET" && pathname === "/api/incoming-invoices") {
+      return Response.json(incomingInvoices);
+    }
+    const incMatch = pathname.match(/^\/api\/incoming-invoices\/(\d+)$/);
+    if (incMatch && req.method === "PATCH") {
+      const id = Number(incMatch[1]);
+      const idx = incomingInvoices.findIndex((i) => i.id === id);
+      if (idx === -1) return Response.json({ error: "not_found" }, { status: 404 });
+      const b = (await req.json()) as Record<string, any>;
+      const updated = { ...incomingInvoices[idx], ...b };
+      updated.gross_cents = (updated.net_cents ?? 0) + (updated.tax_cents ?? 0);
+      if (updated.status === "offen") updated.paid_date = null;
+      incomingInvoices[idx] = updated;
+      return Response.json(updated);
+    }
+    if (req.method === "GET" && pathname === "/api/customers") {
+      return Response.json(companiesList);
+    }
+    if (req.method === "POST" && pathname === "/api/customers") {
+      const b = (await req.json()) as Record<string, any>;
+      const row = { id: ++nextId, type: "kunde", country_code: "DE", ...b, default_bu_key: b.default_bu_key ?? b.datev_bu_key ?? null };
+      companiesList.push(row);
+      return Response.json(row, { status: 201 });
+    }
+    if (req.method === "GET" && pathname === "/api/datev-settings") {
+      return Response.json(datevSettings);
+    }
+    if (req.method === "PATCH" && pathname === "/api/datev-settings") {
+      const b = (await req.json()) as Record<string, any>;
+      datevSettings = {
+        ...datevSettings,
+        ...(b.consultant_number != null ? { datev_consultant_number: b.consultant_number } : {}),
+        ...(b.client_number != null ? { datev_client_number: b.client_number } : {}),
+        ...(b.account_length != null ? { datev_account_length: b.account_length } : {}),
+        ...(b.tax_method != null ? { datev_tax_method: b.tax_method } : {}),
+        ...(b.default_accounts != null ? { default_accounts: b.default_accounts } : {}),
+      };
+      return Response.json(datevSettings);
+    }
+    if (req.method === "GET" && pathname === "/api/bank-booking-rules") {
+      return Response.json(bookingRules);
+    }
+    if (req.method === "POST" && pathname === "/api/bank-booking-rules") {
+      const b = (await req.json()) as Record<string, any>;
+      const row = { id: ++nextId, priority: 100, active: 1, ...b };
+      bookingRules.push(row);
+      return Response.json(row, { status: 201 });
+    }
+    const ruleMatch = pathname.match(/^\/api\/bank-booking-rules\/(\d+)$/);
+    if (ruleMatch) {
+      const id = Number(ruleMatch[1]);
+      const idx = bookingRules.findIndex((r) => r.id === id);
+      if (idx === -1) return Response.json({ error: "not_found" }, { status: 404 });
+      if (req.method === "PATCH") {
+        const b = (await req.json()) as Record<string, any>;
+        bookingRules[idx] = { ...bookingRules[idx], ...b };
+        return Response.json(bookingRules[idx]);
+      }
+      if (req.method === "DELETE") {
+        bookingRules.splice(idx, 1);
+        return Response.json({ ok: true });
+      }
+    }
+    if (req.method === "POST" && pathname === "/api/bank-transactions/import-csv") {
+      const b = (await req.json()) as Record<string, any>;
+      return Response.json({
+        imported: 1, duplicates: 0, total: 1, matched: 1, unmatched: 0, skipped: 0,
+        summary: { inflow_cents: 0, outflow_cents: 83300, net_cents: -83300 },
+        transactions: [{ id: 1, booking_date: "2026-10-06", partner_name: "Pontarius", contra_account: "4210", bu_key: "9", matched: true, raw_len: String(b.csv ?? "").length }],
+      });
+    }
+    if (req.method === "GET" && pathname === "/api/bank-transactions") {
+      return Response.json([
+        { id: 1, booking_date: "2026-10-06", partner_name: "Pontarius", amount_cents: -83300, datev_account: null, datev_bu_key: null },
+      ]);
+    }
+    const bankTxMatch = pathname.match(/^\/api\/bank-transactions\/(\d+)$/);
+    if (bankTxMatch && req.method === "PATCH") {
+      const b = (await req.json()) as Record<string, any>;
+      return Response.json({ id: Number(bankTxMatch[1]), datev_account: b.datev_account || null, datev_bu_key: b.datev_bu_key || null });
+    }
+    if (req.method === "GET" && pathname === "/api/reports/datev-preview") {
+      const period = new URL(req.url).searchParams.get("period") ?? "2026-10";
+      return Response.json({
+        period,
+        from: "2026-10-01",
+        to: "2026-10-31",
+        file_name: `EXTF_Buchungsstapel_${period}.csv`,
+        bookings: [{ grossCents: -83300, kind: "bank", contraAccount: "4210", buKey: "9" }],
+        validation: { valid: true, errors: [], warnings: [], summary: { totalBookings: 1, bankCount: 1, bankInflowCents: 0, bankOutflowCents: 83300, bankNetCents: -83300 } },
+        summary: { totalBookings: 1, bankCount: 1, bankInflowCents: 0, bankOutflowCents: 83300, bankNetCents: -83300 },
+      });
+    }
+    if (req.method === "POST" && pathname === "/api/reports/datev-link") {
+      const b = (await req.json()) as Record<string, any>;
+      return Response.json({
+        period: b.period,
+        from: "2026-10-01",
+        to: "2026-10-31",
+        bookings: 1,
+        file_name: `EXTF_Buchungsstapel_${b.period}.csv`,
+        path: "/api/reports/datev-download/signed-tok",
+        summary: { totalBookings: 1, bankCount: 1, bankInflowCents: 0, bankOutflowCents: 83300, bankNetCents: -83300 },
+        warnings: [],
+      });
     }
     if (req.method === "GET" && pathname === "/api/time-entries") {
       return Response.json(entries);
@@ -103,6 +221,34 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<[b
 
 beforeEach(() => {
   nextId = 100;
+  incomingInvoices = [
+    {
+      id: 50,
+      invoice_number: "AWS-1",
+      invoice_date: "2026-10-02",
+      supplier_id: 20,
+      net_cents: 10000,
+      tax_cents: 0,
+      gross_cents: 10000,
+      status: "offen",
+      paid_date: null,
+      notes: "USD estimate",
+      datev_account: null,
+      datev_bu_key: null,
+      s3_key: null,
+    },
+  ];
+  companiesList = [];
+  datevSettings = {
+    datev_consultant_number: "419110",
+    datev_client_number: "10427",
+    datev_skr: "03",
+    datev_account_length: 4,
+    datev_fiscal_year_start: "01-01",
+    datev_tax_method: "soll",
+    default_accounts: { bank: "1200" },
+  };
+  bookingRules = [];
   projects = [
     {
       id: 1,
@@ -181,9 +327,19 @@ describe("MCP time-tracking tools", () => {
     expect(names).toEqual([
       "find_invoices",
       "add_invoice",
+      "update_invoice",
       "attach_document",
       "list_companies",
       "save_company",
+      "get_datev_settings",
+      "save_datev_settings",
+      "list_bank_booking_rules",
+      "save_bank_booking_rule",
+      "delete_bank_booking_rule",
+      "import_bank_csv",
+      "list_bank_transactions",
+      "update_bank_transaction",
+      "preview_datev",
       "export_datev",
       "list_projects",
       "list_time_entries",
@@ -353,6 +509,89 @@ describe("MCP time-tracking tools", () => {
     expect(entries.some((e) => e.id === 11)).toBe(false);
   });
 
+  test("DATEV settings, bank_booking_rules, update_invoice, save_company, import_bank_csv & export_datev tools work", async () => {
+    // update_invoice corrects USD->EUR amount and marks paid
+    const [okInv, updInv] = await callTool("update_invoice", {
+      id: 50,
+      status: "bezahlt",
+      paid_date: "2026-10-04",
+      net_cents: 9245,
+      tax_cents: 0,
+      notes: "EUR nach Bankabbuchung",
+      datev_account: "4940",
+    });
+    expect(okInv).toBe(true);
+    expect(updInv.invoice).toMatchObject({ id: 50, status: "bezahlt", paid_date: "2026-10-04", net_cents: 9245, gross_cents: 9245, datev_account: "4940" });
+
+    // save_company with default_contra_account & default_bu_key
+    const [okCo, savedCo] = await callTool("save_company", {
+      name: "Vodafone GmbH",
+      type: "lieferant",
+      default_contra_account: "4920",
+      default_bu_key: "9",
+    });
+    expect(okCo).toBe(true);
+    expect(savedCo).toMatchObject({ name: "Vodafone GmbH", default_contra_account: "4920", default_bu_key: "9" });
+
+    // save_datev_settings merges default accounts cleanly
+    const [okSet, setRes] = await callTool("save_datev_settings", {
+      tax_method: "ist",
+      receivables_account: "10001",
+      clearing_account: "1590",
+    });
+    expect(okSet).toBe(true);
+    expect(setRes.datev_tax_method).toBe("ist");
+    expect(setRes.default_accounts).toMatchObject({ bank: "1200", receivables: "10001", clearing: "1590" });
+
+    // bank_booking_rules CRUD
+    const [okRule, rule] = await callTool("save_bank_booking_rule", {
+      priority: 10,
+      name: "Miete",
+      partner_name_pattern: "Pontarius",
+      direction: "out",
+      contra_account: "4210",
+      bu_key: "9",
+      active: true,
+    });
+    expect(okRule).toBe(true);
+    expect(rule).toMatchObject({ name: "Miete", contra_account: "4210", bu_key: "9", active: true });
+    const [okList, rules] = await callTool("list_bank_booking_rules", { direction: "out" });
+    expect(okList).toBe(true);
+    expect(rules).toHaveLength(1);
+    const [okDel] = await callTool("delete_bank_booking_rule", { id: rule.id });
+    expect(okDel).toBe(true);
+
+    // import_bank_csv with inline content
+    const [okImp, imp] = await callTool("import_bank_csv", {
+      csv_content: "Booking Date,Partner Name,Partner Iban,Type,Payment Reference,Account Name,Amount (EUR)\n2026-10-06,Pontarius,DE1,Direct Debit,Miete,Konto,-833.00\n",
+    });
+    expect(okImp).toBe(true);
+    expect(imp).toMatchObject({ imported: 1, matched: 1, unmatched: 0 });
+
+    // list_bank_transactions, update_bank_transaction & preview_datev
+    const [okBankList, bankList] = await callTool("list_bank_transactions", { period: "2026-10" });
+    expect(okBankList).toBe(true);
+    expect(bankList).toHaveLength(1);
+    const [okBankUpd, bankUpd] = await callTool("update_bank_transaction", { id: 1, datev_account: "1590", datev_bu_key: "" });
+    expect(okBankUpd).toBe(true);
+    expect(bankUpd).toEqual({ id: 1, datev_account: "1590", datev_bu_key: null });
+    const [okPrev, prev] = await callTool("preview_datev", { period: "2026-10" });
+    expect(okPrev).toBe(true);
+    expect(prev).toMatchObject({ period: "2026-10", validation: { valid: true }, summary: { totalBookings: 1, bankNetCents: -83300 } });
+
+    // export_datev downloads EXTF_Buchungsstapel_2026-10.csv into target folder
+    const dir = await mkdtemp(join(tmpdir(), "cb-datev-"));
+    try {
+      const [okExp, exp] = await callTool("export_datev", { period: "2026-10", directory: dir });
+      expect(okExp).toBe(true);
+      expect(exp).toMatchObject({ exported: true, period: "2026-10", bookings: 1 });
+      const content = await readFile(exp.file, "utf8");
+      expect(content).toContain('"EXTF";700;21;"Buchungsstapel";13;');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("standalone stdio transport works over stdin/stdout with readline", async () => {
     const p = Bun.spawn(["bun", `${import.meta.dir}/../mcp.ts`], {
       stdin: "pipe",
@@ -369,6 +608,6 @@ describe("MCP time-tracking tools", () => {
     expect(lines.map((m: any) => m.id)).toEqual([1, null, 2]);
     expect(lines[0].result.serverInfo.name).toBe("clankbook");
     expect(lines[1].error.code).toBe(-32700);
-    expect(lines[2].result.tools).toHaveLength(11);
+    expect(lines[2].result.tools).toHaveLength(21);
   });
 });

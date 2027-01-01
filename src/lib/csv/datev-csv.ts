@@ -10,6 +10,12 @@
  */
 
 import {
+  computeFiscalYearStart,
+  isValidAccountForLength,
+  isValidAccountLength,
+  isValidDatevBuKey,
+  isValidFiscalYearStart,
+  periodLabelForRange,
   resolveDatevAccounts,
   type DatevAccountDefaults,
   type ResolvedDatevAccounts,
@@ -36,6 +42,8 @@ export interface DatevBooking {
   contraAccount?: string;
   /** Optional explicit BU-Schlüssel override (e.g. "9" for 19% Vorsteuer). */
   buKey?: string;
+  /** True when a bank transaction was not matched by any rule/contact/override and uses default fallback. */
+  unmatched?: boolean;
 }
 
 export interface DatevExportOptions {
@@ -45,6 +53,16 @@ export interface DatevExportOptions {
   clientNumber: string;
   skr: "03" | "04";
   year: number;
+  /** Optional export range start (YYYY-MM-DD); defaults to `${year}-01-01`. */
+  from?: string;
+  /** Optional export range end (YYYY-MM-DD); defaults to `${year}-12-31`. */
+  to?: string;
+  /** Sachkontenlänge (4–8, default 4). */
+  accountLength?: number;
+  /** Wirtschaftsjahresbeginn (MM-DD, default "01-01"). */
+  fiscalYearStart?: string;
+  /** Optional Stapelbezeichnung override (default: `Clankbook ${period}`). */
+  batchLabel?: string;
   generatedAt: Date;
   /** Optional per-company overrides for SKR default accounts (bank, receivables, payables, etc.). */
   accountDefaults?: DatevAccountDefaults;
@@ -129,14 +147,18 @@ function buildHeader(opts: DatevExportOptions): string {
     `${d.getFullYear()}${pad(d.getMonth() + 1, 2)}${pad(d.getDate(), 2)}` +
     `${pad(d.getHours(), 2)}${pad(d.getMinutes(), 2)}${pad(d.getSeconds(), 2)}` +
     `${pad(d.getMilliseconds(), 3)}`;
-  const wjStart = `${opts.year}0101`;
+  const from = opts.from ?? `${opts.year}-01-01`;
+  const to = opts.to ?? `${opts.year}-12-31`;
+  const wjStart = computeFiscalYearStart(from, opts.fiscalYearStart ?? "01-01");
+  const accLen = String(opts.accountLength ?? 4);
+  const label = opts.batchLabel ?? `Clankbook ${periodLabelForRange(from, to)}`;
   // 31 header fields per spec; unused/reserved ones stay empty.
   const fields = [
     quote("EXTF"), // 1 export marker (third-party origin)
     "700", // 2 header version
     "21", // 3 data category: Buchungsstapel
     quote("Buchungsstapel"), // 4 format name
-    "12", // 5 format version
+    "13", // 5 format version
     ts, // 6 created at
     "", // 7 imported (reserved)
     quote("RE"), // 8 origin
@@ -145,10 +167,10 @@ function buildHeader(opts: DatevExportOptions): string {
     opts.consultantNumber, // 11 Beraternummer
     opts.clientNumber, // 12 Mandantennummer
     wjStart, // 13 fiscal year start
-    "4", // 14 G/L account number length
-    wjStart, // 15 date from
-    `${opts.year}1231`, // 16 date to
-    quote(`Clankbook ${opts.year}`), // 17 batch label
+    accLen, // 14 G/L account number length
+    from.replaceAll("-", ""), // 15 date from
+    to.replaceAll("-", ""), // 16 date to
+    quote(label), // 17 batch label
     "", // 18 dictation shorthand
     "1", // 19 posting type: Finanzbuchführung
     "0", // 20 accounting purpose
@@ -272,4 +294,205 @@ export function generateDatevBuchungsstapel(
     lines.push(buildBookingLine(b, accounts));
   }
   return lines.join("\r\n") + "\r\n";
+}
+
+export interface DatevValidationIssue {
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  rowIndex?: number;
+}
+
+export interface DatevExportSummary {
+  totalBookings: number;
+  revenueCount: number;
+  expenseCount: number;
+  bankCount: number;
+  unmatchedBankCount: number;
+  zeroAmountCount: number;
+  debitCents: number;
+  creditCents: number;
+  bankInflowCents: number;
+  bankOutflowCents: number;
+  bankNetCents: number;
+}
+
+export interface DatevValidationResult {
+  valid: boolean;
+  errors: DatevValidationIssue[];
+  warnings: DatevValidationIssue[];
+  summary: DatevExportSummary;
+}
+
+/** Pre-export validation & Kontrollsumme (matches server validateDatevExport). */
+export function validateDatevExport(
+  bookings: readonly DatevBooking[],
+  opts: Pick<
+    DatevExportOptions,
+    | "consultantNumber"
+    | "clientNumber"
+    | "skr"
+    | "accountLength"
+    | "fiscalYearStart"
+    | "accountDefaults"
+  >,
+): DatevValidationResult {
+  const errors: DatevValidationIssue[] = [];
+  const warnings: DatevValidationIssue[] = [];
+  const accLen = opts.accountLength ?? 4;
+
+  if (!/^\d{1,7}$/.test(opts.consultantNumber ?? "")) {
+    errors.push({
+      code: "missing_consultant_number",
+      severity: "error",
+      message: "DATEV-Beraternummer fehlt oder ist ungültig (1–7 Ziffern).",
+    });
+  }
+  if (!/^\d{1,5}$/.test(opts.clientNumber ?? "")) {
+    errors.push({
+      code: "missing_client_number",
+      severity: "error",
+      message: "DATEV-Mandantennummer fehlt oder ist ungültig (1–5 Ziffern).",
+    });
+  }
+  if (!isValidAccountLength(accLen)) {
+    errors.push({
+      code: "invalid_account_length",
+      severity: "error",
+      message: "Sachkontenlänge muss zwischen 4 und 8 liegen.",
+    });
+  }
+  if (opts.fiscalYearStart && !isValidFiscalYearStart(opts.fiscalYearStart)) {
+    errors.push({
+      code: "invalid_fiscal_year_start",
+      severity: "error",
+      message: "Wirtschaftsjahresbeginn muss im Format MM-TT vorliegen (z. B. 01-01).",
+    });
+  }
+
+  const resolvedDefaults = resolveDatevAccounts(opts.skr, opts.accountDefaults);
+  const summary: DatevExportSummary = {
+    totalBookings: 0,
+    revenueCount: 0,
+    expenseCount: 0,
+    bankCount: 0,
+    unmatchedBankCount: 0,
+    zeroAmountCount: 0,
+    debitCents: 0,
+    creditCents: 0,
+    bankInflowCents: 0,
+    bankOutflowCents: 0,
+    bankNetCents: 0,
+  };
+
+  for (let i = 0; i < bookings.length; i++) {
+    const b = bookings[i];
+    if (b.grossCents === 0) {
+      summary.zeroAmountCount++;
+      warnings.push({
+        code: "zero_amount",
+        severity: "warning",
+        rowIndex: i,
+        message: `Zeile ${i + 1} (${b.text || b.date}): Betrag 0,00 € wird beim DATEV-Export übersprungen.`,
+      });
+      continue;
+    }
+
+    summary.totalBookings++;
+    const abs = Math.abs(b.grossCents);
+    let konto: string;
+    let gegenkonto: string;
+    let bu: string;
+
+    if (b.kind === "bank") {
+      summary.bankCount++;
+      const inflow = b.grossCents > 0;
+      if (inflow) {
+        summary.debitCents += abs;
+        summary.bankInflowCents += abs;
+      } else {
+        summary.creditCents += abs;
+        summary.bankOutflowCents += abs;
+      }
+      konto = b.account || resolvedDefaults.bank;
+      gegenkonto =
+        b.contraAccount ||
+        (b.private
+          ? inflow
+            ? resolvedDefaults.privateIn
+            : resolvedDefaults.privateOut
+          : inflow
+            ? resolvedDefaults.receivables
+            : resolvedDefaults.payables);
+      bu = b.buKey ?? "";
+      if (b.unmatched) {
+        summary.unmatchedBankCount++;
+        warnings.push({
+          code: "unmatched_bank_row",
+          severity: "warning",
+          rowIndex: i,
+          message: `Unkontierter Bankumsatz ${b.date} „${b.text}“ nutzt Standardkonto ${gegenkonto}.`,
+        });
+      }
+    } else if (b.kind === "revenue") {
+      summary.revenueCount++;
+      if (b.grossCents > 0) summary.debitCents += abs;
+      else summary.creditCents += abs;
+      konto = b.account || resolvedDefaults.receivables;
+      gegenkonto =
+        b.contraAccount ||
+        (resolvedDefaults.revenue[b.taxRate] ?? resolvedDefaults.revenue[0]);
+      bu = b.buKey ?? "";
+    } else {
+      summary.expenseCount++;
+      if (b.grossCents > 0) summary.creditCents += abs;
+      else summary.debitCents += abs;
+      konto = b.account || resolvedDefaults.payables;
+      gegenkonto = b.contraAccount || resolvedDefaults.expense;
+      bu = b.buKey ?? (INPUT_TAX_BU[b.taxRate] ?? "");
+    }
+
+    if (isValidAccountLength(accLen)) {
+      if (!isValidAccountForLength(konto, accLen)) {
+        errors.push({
+          code: "invalid_account",
+          severity: "error",
+          rowIndex: i,
+          message: `Zeile ${i + 1}: Konto „${konto}“ passt nicht zur Sachkontenlänge ${accLen}.`,
+        });
+      }
+      if (!isValidAccountForLength(gegenkonto, accLen)) {
+        errors.push({
+          code: "invalid_contra_account",
+          severity: "error",
+          rowIndex: i,
+          message: `Zeile ${i + 1}: Gegenkonto „${gegenkonto}“ passt nicht zur Sachkontenlänge ${accLen}.`,
+        });
+      }
+    }
+    if (bu && !isValidDatevBuKey(bu)) {
+      errors.push({
+        code: "invalid_bu_key",
+        severity: "error",
+        rowIndex: i,
+        message: `Zeile ${i + 1}: Ungültiger BU-Schlüssel „${bu}“.`,
+      });
+    }
+  }
+
+  summary.bankNetCents = summary.bankInflowCents - summary.bankOutflowCents;
+  if (summary.totalBookings === 0) {
+    warnings.push({
+      code: "no_bookings",
+      severity: "warning",
+      message: "Keine Buchungen im gewählten Zeitraum vorhanden.",
+    });
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    summary,
+  };
 }

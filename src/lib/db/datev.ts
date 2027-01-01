@@ -7,6 +7,7 @@ import {
   resolveBankAccounts,
   resolveExpenseAccounts,
   resolveRevenueAccount,
+  type BankBookingRuleInput,
   type DatevAccountRule,
   type PartnerAccountInfo,
 } from "$lib/datev/accounts";
@@ -32,6 +33,8 @@ interface ExpenseRow {
   datev_account: string | null;
   datev_bu_key: string | null;
   supplier_datev_account: string | null;
+  supplier_contra_account: string | null;
+  supplier_bu_key: string | null;
 }
 
 interface BankRow {
@@ -55,10 +58,14 @@ export function bankBooking(
   privateAccounts: string,
   rules?: readonly DatevAccountRule[],
   customers?: readonly PartnerAccountInfo[],
+  bookingRules?: readonly BankBookingRuleInput[],
+  accountLength = 4,
 ): DatevBooking | null {
   const resolved = resolveBankAccounts({
     ...b,
     privateAccounts,
+    accountLength,
+    bookingRules,
     rules,
     customers,
   });
@@ -68,11 +75,14 @@ export function bankBooking(
     taxRate: 0,
     date: b.booking_date,
     documentNumber: "",
-    text: [b.partner_name, b.reference].filter(Boolean).join(" "),
+    text:
+      resolved.bookingText ||
+      [b.partner_name, b.reference].filter(Boolean).join(" "),
     kind: "bank",
     private: resolved.private,
     ...(resolved.contraAccount ? { contraAccount: resolved.contraAccount } : {}),
     ...(resolved.buKey ? { buKey: resolved.buKey } : {}),
+    ...(resolved.matched === false ? { unmatched: true } : {}),
   };
 }
 
@@ -92,13 +102,21 @@ function normalizeRate(rate: number): number {
  */
 export async function getDatevBookingRows(
   companyId: number,
-  year: number,
+  yearOrRange: number | { from: string; to: string },
 ): Promise<DatevBooking[]> {
+  const isRange = typeof yearOrRange !== "number";
+  const from = isRange ? yearOrRange.from : `${yearOrRange}-01-01`;
+  const to = isRange ? yearOrRange.to : `${yearOrRange}-12-31`;
   if (cloud())
-    return api(
-      `/api/reports/datev-bookings?from=${year}-01-01&to=${year}-12-31`,
-    );
+    return api(`/api/reports/datev-bookings?from=${from}&to=${to}`);
   const db = await getDb();
+
+  const [org] = await db.select<
+    { datev_private_accounts: string; datev_account_length?: number }[]
+  >(
+    "SELECT datev_private_accounts, datev_account_length FROM settings_organization WHERE id = 1",
+  );
+  const accountLength = Number(org?.datev_account_length ?? 4) || 4;
 
   const rules = await db.select<DatevAccountRule[]>(
     `SELECT account_number, name, category, bu_key, match_pattern, direction, notes, active
@@ -108,13 +126,30 @@ export async function getDatevBookingRows(
     [companyId],
   );
 
+  const bookingRules = await db.select<BankBookingRuleInput[]>(
+    `SELECT id, priority, name, partner_name_pattern, partner_match_mode,
+            partner_iban, payment_reference_pattern, transaction_type, direction,
+            contra_account, bu_key, customer_id, booking_text_template, active
+     FROM bank_booking_rules
+     WHERE company_id = $1
+     ORDER BY priority ASC, id ASC`,
+    [companyId],
+  );
+
   const partnerAccounts = await db.select<PartnerAccountInfo[]>(
-    `SELECT name, type, datev_account, datev_bu_key
+    `SELECT id, name, type, datev_account, default_contra_account, datev_bu_key
      FROM customers
-     WHERE company_id = $1 AND datev_account IS NOT NULL AND datev_account <> ''
+     WHERE company_id = $1
+       AND ((datev_account IS NOT NULL AND datev_account <> '')
+            OR (default_contra_account IS NOT NULL AND default_contra_account <> ''))
      ORDER BY id`,
     [companyId],
   );
+
+  const [startBound, endBound] = isRange
+    ? [from, to]
+    : yearBounds(yearOrRange);
+  const endOp = isRange ? "<=" : "<";
 
   const revenueRows = await db.select<RevenueRow[]>(
     `SELECT i.invoice_number,
@@ -127,11 +162,11 @@ export async function getDatevBookingRows(
      JOIN invoice_items ii ON ii.invoice_id = i.id
      LEFT JOIN customers c ON c.id = i.customer_id
      WHERE i.company_id = $1
-       AND i.issue_date >= $2 AND i.issue_date < $3
+       AND i.issue_date >= $2 AND i.issue_date ${endOp} $3
        AND i.status IN ('sent', 'paid')
      GROUP BY i.id, ii.tax_rate
      ORDER BY i.issue_date, i.invoice_number, ii.tax_rate DESC`,
-    [companyId, ...yearBounds(year)],
+    [companyId, startBound, endBound],
   );
 
   const expenseRows = await db.select<ExpenseRow[]>(
@@ -143,12 +178,14 @@ export async function getDatevBookingRows(
             ii.notes,
             ii.datev_account,
             ii.datev_bu_key,
-            c.datev_account AS supplier_datev_account
+            c.datev_account AS supplier_datev_account,
+            c.default_contra_account AS supplier_contra_account,
+            c.datev_bu_key AS supplier_bu_key
      FROM incoming_invoices ii
      LEFT JOIN customers c ON c.id = ii.supplier_id
-     WHERE ii.company_id = $1 AND ii.invoice_date >= $2 AND ii.invoice_date < $3
+     WHERE ii.company_id = $1 AND ii.invoice_date >= $2 AND ii.invoice_date ${endOp} $3
      ORDER BY ii.invoice_date, ii.id`,
-    [companyId, ...yearBounds(year)],
+    [companyId, startBound, endBound],
   );
 
   const bookings: DatevBooking[] = [];
@@ -179,6 +216,9 @@ export async function getDatevBookingRows(
       invoiceAccount: e.datev_account,
       invoiceBuKey: e.datev_bu_key,
       supplierAccount: e.supplier_datev_account,
+      supplierContraAccount: e.supplier_contra_account,
+      supplierBuKey: e.supplier_bu_key,
+      accountLength,
       rules,
     });
     bookings.push({
@@ -197,12 +237,9 @@ export async function getDatevBookingRows(
   const bankRows = await db.select<BankRow[]>(
     `SELECT booking_date, partner_name, partner_iban, type, reference, amount_cents, datev_account, datev_bu_key
      FROM bank_transactions
-     WHERE company_id = $1 AND booking_date >= $2 AND booking_date < $3
+     WHERE company_id = $1 AND booking_date >= $2 AND booking_date ${endOp} $3
      ORDER BY booking_date, id`,
-    [companyId, ...yearBounds(year)],
-  );
-  const [org] = await db.select<{ datev_private_accounts: string }[]>(
-    "SELECT datev_private_accounts FROM settings_organization WHERE id = 1",
+    [companyId, startBound, endBound],
   );
   for (const b of bankRows) {
     const booking = bankBooking(
@@ -210,10 +247,12 @@ export async function getDatevBookingRows(
       org?.datev_private_accounts ?? "",
       rules,
       partnerAccounts,
+      bookingRules,
+      accountLength,
     );
     if (booking) bookings.push(booking);
   }
 
-  log.debug("DATEV booking rows", { year, count: bookings.length });
+  log.debug("DATEV booking rows", { from, to, count: bookings.length });
   return bookings;
 }

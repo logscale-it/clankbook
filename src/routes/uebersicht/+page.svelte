@@ -17,21 +17,29 @@
 		type StoredBankTransaction
 	} from '$lib/db/bank-transactions';
 	import { listDatevAccounts } from '$lib/db/datev-accounts';
+	import { createBankBookingRule, listBankBookingRules } from '$lib/db/bank-booking-rules';
 	import { listCustomers } from '$lib/db/customers';
 	import {
 		isValidDatevAccount,
 		isValidDatevBuKey,
 		parseDatevAccountDefaults,
+		parseDatevPeriod,
 		resolveBankAccounts,
 		resolveDatevAccounts,
 		type DatevAccountDefaults
 	} from '$lib/datev/accounts';
-	import type { Customer, DatevAccount } from '$lib/db/types';
+	import type { BankBookingRule, Customer, DatevAccount } from '$lib/db/types';
 	import { loadSpaces, parseBankCsv, saveSpaces, undecidedPartners, type UndecidedPartner } from '$lib/csv/bank-csv';
 	import { generateUstvaCsv } from '$lib/csv/ustva-csv';
 	import { generateEuerCsv } from '$lib/csv/euer-csv';
+	import {
+		generateDatevBuchungsstapel,
+		validateDatevExport,
+		type DatevBooking,
+		type DatevValidationResult
+	} from '$lib/csv/datev-csv';
 	import { buildDatevExportZip } from '$lib/csv/datev-zip';
-	import { saveCsvFile, saveDatevZipFile, savePdfFile } from '$lib/csv/csv-writer';
+	import { saveCsvFile, saveDatevFile, saveDatevZipFile, savePdfFile } from '$lib/csv/csv-writer';
 	import { messageForUnknown } from '$lib/shared/errors';
 	import { t, tp, translations } from '$lib/i18n';
 	import { publishContext } from '$lib/chat/context.svelte';
@@ -453,29 +461,111 @@
 	let bankTxLoading = $state(false);
 	let bankTransactions = $state<StoredBankTransaction[]>([]);
 	let bankRules = $state<DatevAccount[]>([]);
+	let bankBookingRules = $state<BankBookingRule[]>([]);
 	let bankCustomers = $state<Customer[]>([]);
 	let bankPrivateSetting = $state('');
 	let bankSkr = $state<'03' | '04'>('03');
+	let bankAccountLength = $state(4);
 	let bankDefaults = $state<DatevAccountDefaults>({});
 	let bankEdits = $state<Record<number, { account: string; buKey: string }>>({});
 	let savingBankId = $state<number | null>(null);
+	let savingRuleTxId = $state<number | null>(null);
+
+	// Monthly / quarterly / yearly DATEV EXTF export & pre-export validation dialog.
+	let datevModalOpen = $state(false);
+	let datevPreviewLoading = $state(false);
+	let datevPeriodKind = $state<'month' | 'quarter' | 'year'>('month');
+	let datevMonth = $state(`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`);
+	let datevQuarter = $state(`${new Date().getFullYear()}-Q${Math.floor(new Date().getMonth() / 3) + 1}`);
+	let datevPreviewBookings = $state<DatevBooking[]>([]);
+	let datevValidation = $state<DatevValidationResult | null>(null);
+	let datevExportSettings = $state<{
+		consultantNumber: string;
+		clientNumber: string;
+		skr: '03' | '04';
+		accountLength: number;
+		fiscalYearStart: string;
+		accountDefaults: DatevAccountDefaults;
+	} | null>(null);
+
+	const activeDatevPeriod = $derived(
+		datevPeriodKind === 'month' ? datevMonth : datevPeriodKind === 'quarter' ? datevQuarter : String(year)
+	);
+
+	async function loadDatevPreview() {
+		const parsed = parseDatevPeriod(activeDatevPeriod);
+		if (!parsed) return;
+		datevPreviewLoading = true;
+		try {
+			const companyId = await ensureCompanyId();
+			const [org, bookings] = await Promise.all([
+				getOrganizationSettings(),
+				getDatevBookingRows(companyId, { from: parsed.from, to: parsed.to })
+			]);
+			const settings = {
+				consultantNumber: org.datev_consultant_number ?? '',
+				clientNumber: org.datev_client_number ?? '',
+				skr: (org.datev_skr === '04' ? '04' : '03') as '03' | '04',
+				accountLength: Number(org.datev_account_length ?? 4) || 4,
+				fiscalYearStart: org.datev_fiscal_year_start || '01-01',
+				accountDefaults: parseDatevAccountDefaults(org.datev_default_accounts)
+			};
+			datevExportSettings = settings;
+			datevPreviewBookings = bookings;
+			datevValidation = validateDatevExport(bookings, settings);
+		} catch (err) {
+			toasts.error(messageForUnknown(err));
+		} finally {
+			datevPreviewLoading = false;
+		}
+	}
+
+	async function openDatevExportDialog() {
+		datevModalOpen = true;
+		await loadDatevPreview();
+	}
+
+	async function downloadMonthlyDatevCsv() {
+		const parsed = parseDatevPeriod(activeDatevPeriod);
+		if (!parsed || !datevExportSettings || !datevValidation?.valid) return;
+		exportingDatev = true;
+		try {
+			const csv = generateDatevBuchungsstapel(datevPreviewBookings, {
+				...datevExportSettings,
+				year: parsed.year,
+				from: parsed.from,
+				to: parsed.to,
+				batchLabel: parsed.batchLabel,
+				generatedAt: new Date()
+			});
+			const saved = await saveDatevFile(csv, parsed.fileName);
+			if (saved) toasts.success(t('overview.exportSuccess'));
+		} catch (err) {
+			toasts.error(`${t('overview.exportError')}: ${messageForUnknown(err)}`);
+		} finally {
+			exportingDatev = false;
+		}
+	}
 
 	async function openBankAccountsDialog() {
 		bankModalOpen = true;
 		bankTxLoading = true;
 		try {
 			const companyId = await ensureCompanyId();
-			const [txs, rules, customers, org] = await Promise.all([
+			const [txs, rules, bRules, customers, org] = await Promise.all([
 				listBankTransactions(companyId, year),
 				listDatevAccounts(companyId).catch(() => []),
+				listBankBookingRules(companyId).catch(() => []),
 				listCustomers(companyId).catch(() => []),
 				getOrganizationSettings()
 			]);
 			bankTransactions = txs;
 			bankRules = rules;
+			bankBookingRules = bRules;
 			bankCustomers = customers;
 			bankPrivateSetting = org.datev_private_accounts ?? '';
 			bankSkr = org.datev_skr === '04' ? '04' : '03';
+			bankAccountLength = Number(org.datev_account_length ?? 4) || 4;
 			bankDefaults = parseDatevAccountDefaults(org.datev_default_accounts);
 			bankEdits = Object.fromEntries(
 				txs.map((tx) => [tx.id, { account: tx.datev_account ?? '', buKey: tx.datev_bu_key ?? '' }])
@@ -487,32 +577,96 @@
 		}
 	}
 
-	function autoBankLabel(tx: StoredBankTransaction): string {
+	function resolveBankRow(tx: StoredBankTransaction) {
 		const res = resolveBankAccounts({
 			partner_name: tx.partner_name,
 			partner_iban: tx.partner_iban,
 			type: tx.type,
 			reference: tx.reference,
+			booking_date: tx.booking_date,
 			amount_cents: tx.amount_cents,
-			datev_account: null,
-			datev_bu_key: null,
+			datev_account: tx.datev_account,
+			datev_bu_key: tx.datev_bu_key,
 			privateAccounts: bankPrivateSetting,
+			accountLength: bankAccountLength,
+			bookingRules: bankBookingRules,
 			rules: bankRules,
 			customers: bankCustomers
 		});
-		if (res.skip) return t('overview.bankAccountsSkipped');
 		const defaults = resolveDatevAccounts(bankSkr, bankDefaults);
 		const inflow = tx.amount_cents > 0;
-		const acc =
-			res.contraAccount ||
-			(res.private
-				? inflow
-					? defaults.privateIn
-					: defaults.privateOut
-				: inflow
-					? defaults.receivables
-					: defaults.payables);
-		return tp('overview.bankAccountsAuto', { account: res.buKey ? `${acc} (BU ${res.buKey})` : acc });
+		const account = res.skip
+			? ''
+			: res.contraAccount ||
+				(res.private
+					? inflow
+						? defaults.privateIn
+						: defaults.privateOut
+					: inflow
+						? defaults.receivables
+						: defaults.payables);
+		return { ...res, effectiveAccount: account };
+	}
+
+	const bankStats = $derived.by(() => {
+		let matched = 0, unmatched = 0, inflowCents = 0, outflowCents = 0;
+		for (const tx of bankTransactions) {
+			const r = resolveBankRow(tx);
+			if (r.skip) continue;
+			if (r.matched) matched++;
+			else unmatched++;
+			if (tx.amount_cents > 0) inflowCents += tx.amount_cents;
+			else outflowCents += Math.abs(tx.amount_cents);
+		}
+		return { matched, unmatched, inflowCents, outflowCents, netCents: inflowCents - outflowCents };
+	});
+
+	function autoBankLabel(tx: StoredBankTransaction): string {
+		const res = resolveBankRow(tx);
+		if (res.skip) return t('overview.bankAccountsSkipped');
+		const acc = res.buKey ? `${res.effectiveAccount} (BU ${res.buKey})` : res.effectiveAccount;
+		return tp('overview.bankAccountsAuto', { account: acc });
+	}
+
+	async function saveTxAsRule(tx: StoredBankTransaction) {
+		const edit = bankEdits[tx.id] ?? { account: '', buKey: '' };
+		const resolved = resolveBankRow(tx);
+		const contra = edit.account.trim() || resolved.effectiveAccount;
+		const bu = edit.buKey.trim() || resolved.buKey || '';
+		if (!isValidDatevAccount(contra)) {
+			toasts.error(t('settings.datevAccountInvalid'));
+			return;
+		}
+		if (bu && !isValidDatevBuKey(bu)) {
+			toasts.error(t('settings.datevAccountBuInvalid'));
+			return;
+		}
+		savingRuleTxId = tx.id;
+		try {
+			const companyId = await ensureCompanyId();
+			await createBankBookingRule({
+				company_id: companyId,
+				priority: 50,
+				name: tx.partner_name || tx.reference.slice(0, 40) || `Konto ${contra}`,
+				partner_name_pattern: tx.partner_name,
+				partner_match_mode: 'contains',
+				partner_iban: '',
+				payment_reference_pattern: tx.partner_name ? '' : tx.reference.slice(0, 60),
+				transaction_type: '',
+				direction: tx.amount_cents > 0 ? 'in' : 'out',
+				contra_account: contra,
+				bu_key: bu,
+				customer_id: null,
+				booking_text_template: '',
+				active: 1
+			});
+			bankBookingRules = await listBankBookingRules(companyId);
+			toasts.success(t('overview.bankAccountsRuleSaved'));
+		} catch (err) {
+			toasts.error(messageForUnknown(err));
+		} finally {
+			savingRuleTxId = null;
+		}
 	}
 
 	async function saveBankAccount(tx: StoredBankTransaction) {
@@ -575,6 +729,9 @@
 			undecided = undecidedPartners(rows, (await getOrganizationSettings()).datev_private_accounts, loadSpaces());
 			privateChecked = Object.fromEntries(undecided.map((p) => [p.name, /haupt|privat/i.test(p.name)]));
 			classifyOpen = undecided.length > 0;
+			if (!classifyOpen && r.imported > 0) {
+				await openBankAccountsDialog();
+			}
 		} catch (err) {
 			toasts.error(messageForUnknown(err));
 		} finally {
@@ -601,6 +758,8 @@
 				consultantNumber: org.datev_consultant_number,
 				clientNumber: org.datev_client_number,
 				skr: org.datev_skr === '04' ? '04' : '03',
+				accountLength: Number(org.datev_account_length ?? 4) || 4,
+				fiscalYearStart: org.datev_fiscal_year_start || '01-01',
 				year,
 				generatedAt: new Date(),
 				accountDefaults: parseDatevAccountDefaults(org.datev_default_accounts)
@@ -898,6 +1057,9 @@
 				<button onclick={exportDatev} disabled={exportingDatev} class="btn-primary">
 					{exportingDatev ? t('overview.exporting') : t('overview.exportDatev')}
 				</button>
+				<button type="button" onclick={openDatevExportDialog} class="btn-secondary" data-testid="datev-monthly-export-btn">
+					{t('overview.datevMonthlyButton')}
+				</button>
 				{#if can('reports', 'edit')}
 					<label class="btn-secondary cursor-pointer" class:opacity-50={importingBank}>
 						{t('overview.importBank')}
@@ -967,7 +1129,21 @@
 			<option value={a.account_number}>{a.account_number} – {a.name}</option>
 		{/each}
 	</datalist>
-	<p class="mb-4 text-sm text-zinc-600 dark:text-zinc-300">{t('overview.bankAccountsHint')}</p>
+	<p class="mb-3 text-sm text-zinc-600 dark:text-zinc-300">{t('overview.bankAccountsHint')}</p>
+	{#if !bankTxLoading && bankTransactions.length > 0}
+		<div class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-50 px-3 py-2 text-xs ring-1 ring-zinc-900/5 dark:bg-zinc-800/60 dark:ring-white/10">
+			<span class="font-medium text-zinc-700 dark:text-zinc-200">
+				{tp('overview.bankAccountsMatchedCount', { matched: bankStats.matched, unmatched: bankStats.unmatched })}
+			</span>
+			<span class="tabular-nums text-zinc-600 dark:text-zinc-300">
+				{tp('overview.bankAccountsControlTotals', {
+					inflow: formatCurrency(bankStats.inflowCents / 100),
+					outflow: formatCurrency(bankStats.outflowCents / 100),
+					net: formatCurrency(bankStats.netCents / 100)
+				})}
+			</span>
+		</div>
+	{/if}
 	{#if bankTxLoading}
 		<p class="py-6 text-center text-sm text-zinc-500">{t('overview.loadingData')}</p>
 	{:else if bankTransactions.length === 0}
@@ -988,10 +1164,20 @@
 				<tbody>
 					{#each bankTransactions as tx (tx.id)}
 						{@const edit = bankEdits[tx.id] ?? { account: '', buKey: '' }}
-						<tr data-testid="bank-transaction-row" class="border-b border-zinc-100 last:border-0 dark:border-zinc-700/50">
+						{@const res = resolveBankRow(tx)}
+						{@const isUnmatched = !res.skip && !res.matched}
+						<tr
+							data-testid="bank-transaction-row"
+							class="border-b border-zinc-100 last:border-0 dark:border-zinc-700/50 {isUnmatched ? 'bg-amber-50/70 dark:bg-amber-500/10' : ''}"
+						>
 							<td class="px-2 py-2 whitespace-nowrap tabular-nums text-zinc-500">{tx.booking_date}</td>
 							<td class="max-w-[16rem] px-2 py-2">
-								<div class="truncate font-medium text-zinc-900 dark:text-zinc-100" title={tx.partner_name}>{tx.partner_name || '—'}</div>
+								<div class="flex items-center gap-1.5">
+									<span class="truncate font-medium text-zinc-900 dark:text-zinc-100" title={tx.partner_name}>{tx.partner_name || '—'}</span>
+									{#if isUnmatched}
+										<span class="badge badge-amber shrink-0" data-testid="bank-tx-unmatched">{t('overview.bankAccountsUnmatched')}</span>
+									{/if}
+								</div>
 								{#if tx.reference}
 									<div class="truncate text-[11px] text-zinc-500" title={tx.reference}>{tx.reference}</div>
 								{/if}
@@ -1005,7 +1191,7 @@
 									value={edit.account}
 									oninput={(e) => (bankEdits[tx.id] = { ...edit, account: e.currentTarget.value })}
 									list="bank-datev-accounts"
-									placeholder="Auto"
+									placeholder={res.effectiveAccount || 'Auto'}
 									aria-label="{t('settings.datevAccountNumber')} {tx.partner_name}"
 									class="input-base input-valid w-24 px-2 py-1 text-xs font-mono tabular-nums"
 								/>
@@ -1014,7 +1200,7 @@
 								<input
 									value={edit.buKey}
 									oninput={(e) => (bankEdits[tx.id] = { ...edit, buKey: e.currentTarget.value })}
-									placeholder="BU"
+									placeholder={res.buKey || 'BU'}
 									aria-label="{t('settings.datevAccountBuKey')} {tx.partner_name}"
 									class="input-base input-valid w-14 px-2 py-1 text-xs font-mono tabular-nums"
 								/>
@@ -1028,6 +1214,17 @@
 								>
 									{t('common.save')}
 								</button>
+								{#if !res.skip}
+									<button
+										type="button"
+										class="btn-secondary ml-1 px-2 py-1 text-xs"
+										disabled={savingRuleTxId === tx.id}
+										onclick={() => saveTxAsRule(tx)}
+										data-testid="bank-tx-save-rule-btn"
+									>
+										{t('overview.bankAccountsSaveAsRule')}
+									</button>
+								{/if}
 							</td>
 						</tr>
 					{/each}
@@ -1035,4 +1232,133 @@
 			</table>
 		</div>
 	{/if}
+</Dialog>
+
+<Dialog bind:open={datevModalOpen} title={t('overview.datevExportTitle')} size="lg">
+	<div class="space-y-4">
+		<div class="flex flex-wrap items-end gap-3">
+			<div>
+				<label class="label" for="datev-period-kind">{t('overview.datevExportPeriodType')}</label>
+				<select
+					id="datev-period-kind"
+					bind:value={datevPeriodKind}
+					onchange={loadDatevPreview}
+					class="input-base input-valid mt-1"
+				>
+					<option value="month">{t('overview.datevExportPeriodMonth')}</option>
+					<option value="quarter">{t('overview.datevExportPeriodQuarter')}</option>
+					<option value="year">{t('overview.datevExportPeriodYear')}</option>
+				</select>
+			</div>
+			{#if datevPeriodKind === 'month'}
+				<div>
+					<label class="label" for="datev-period-month">{t('overview.datevExportPeriodMonth')}</label>
+					<input
+						id="datev-period-month"
+						type="month"
+						bind:value={datevMonth}
+						onchange={loadDatevPreview}
+						class="input-base input-valid mt-1"
+					/>
+				</div>
+			{:else if datevPeriodKind === 'quarter'}
+				<div>
+					<label class="label" for="datev-period-quarter">{t('overview.datevExportPeriodQuarter')}</label>
+					<select
+						id="datev-period-quarter"
+						bind:value={datevQuarter}
+						onchange={loadDatevPreview}
+						class="input-base input-valid mt-1"
+					>
+						{#each [1, 2, 3, 4] as q}
+							<option value="{year}-Q{q}">{year}-Q{q}</option>
+						{/each}
+					</select>
+				</div>
+			{:else}
+				<div class="pb-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">{year}</div>
+			{/if}
+		</div>
+
+		{#if datevPreviewLoading}
+			<p class="py-4 text-sm text-zinc-500">{t('overview.loadingData')}</p>
+		{:else if datevValidation}
+			<!-- Validation errors -->
+			{#if datevValidation.errors.length > 0}
+				<div class="rounded-xl bg-red-50 p-3 text-xs text-red-800 ring-1 ring-red-600/15 dark:bg-red-500/10 dark:text-red-200" data-testid="datev-validation-errors">
+					<p class="font-semibold">{t('overview.datevExportValidationErrors')}</p>
+					<ul class="mt-1 list-disc space-y-0.5 pl-4">
+						{#each datevValidation.errors as err}
+							<li>{err.message}</li>
+						{/each}
+					</ul>
+				</div>
+			{:else}
+				<div class="rounded-xl bg-emerald-50 p-3 text-xs text-emerald-800 ring-1 ring-emerald-600/15 dark:bg-emerald-500/10 dark:text-emerald-200">
+					{t('overview.datevExportValidationOk')}
+				</div>
+			{/if}
+
+			<!-- Validation warnings -->
+			{#if datevValidation.warnings.length > 0}
+				<div class="rounded-xl bg-amber-50 p-3 text-xs text-amber-800 ring-1 ring-amber-600/15 dark:bg-amber-500/10 dark:text-amber-200" data-testid="datev-validation-warnings">
+					<p class="font-semibold">{t('overview.datevExportValidationWarnings')}</p>
+					<ul class="mt-1 max-h-32 list-disc space-y-0.5 overflow-auto pl-4">
+						{#each datevValidation.warnings as w}
+							<li>{w.message}</li>
+						{/each}
+					</ul>
+				</div>
+			{/if}
+
+			<!-- Control totals (Kontrollsumme) -->
+			<div class="rounded-xl bg-zinc-50 p-4 ring-1 ring-zinc-900/5 dark:bg-zinc-800/50 dark:ring-white/10" data-testid="datev-control-summary">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<p class="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('overview.datevExportControlTitle')}</p>
+					<span class="text-xs text-zinc-500 dark:text-zinc-400">
+						{tp('overview.datevExportBookingsCount', {
+							count: datevValidation.summary.totalBookings,
+							bank: datevValidation.summary.bankCount,
+							rev: datevValidation.summary.revenueCount,
+							exp: datevValidation.summary.expenseCount
+						})}
+					</span>
+				</div>
+				<div class="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+					<div>
+						<p class="text-zinc-500">{t('overview.datevExportDebitSum')}</p>
+						<p class="mt-0.5 font-mono text-sm font-semibold tabular-nums">{formatCurrency(datevValidation.summary.debitCents / 100)}</p>
+					</div>
+					<div>
+						<p class="text-zinc-500">{t('overview.datevExportCreditSum')}</p>
+						<p class="mt-0.5 font-mono text-sm font-semibold tabular-nums">{formatCurrency(datevValidation.summary.creditCents / 100)}</p>
+					</div>
+					<div>
+						<p class="text-zinc-500">{t('overview.datevExportBankInflow')}</p>
+						<p class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{formatCurrency(datevValidation.summary.bankInflowCents / 100)}</p>
+					</div>
+					<div>
+						<p class="text-zinc-500">{t('overview.datevExportBankOutflow')}</p>
+						<p class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-red-600 dark:text-red-400">{formatCurrency(datevValidation.summary.bankOutflowCents / 100)}</p>
+					</div>
+					<div>
+						<p class="text-zinc-500">{t('overview.datevExportBankNet')}</p>
+						<p class="mt-0.5 font-mono text-sm font-semibold tabular-nums">{formatCurrency(datevValidation.summary.bankNetCents / 100)}</p>
+					</div>
+				</div>
+			</div>
+		{/if}
+	</div>
+	{#snippet footer()}
+		<button type="button" class="btn-secondary" onclick={() => (datevModalOpen = false)}>{t('common.cancel')}</button>
+		<button
+			type="button"
+			class="btn-primary"
+			disabled={exportingDatev || datevPreviewLoading || !datevValidation?.valid || (datevValidation?.summary.totalBookings ?? 0) === 0}
+			onclick={downloadMonthlyDatevCsv}
+			data-testid="datev-download-csv-btn"
+		>
+			{exportingDatev ? t('overview.exporting') : `${t('overview.datevExportDownloadCsv')} (${activeDatevPeriod})`}
+		</button>
+	{/snippet}
 </Dialog>

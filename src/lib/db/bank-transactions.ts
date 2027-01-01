@@ -24,21 +24,28 @@ export interface StoredBankTransaction {
 
 export async function listBankTransactions(
   companyId: number,
-  year: number,
+  yearOrRange: number | { from: string; to: string },
 ): Promise<StoredBankTransaction[]> {
+  const isRange = typeof yearOrRange !== "number";
+  const from = isRange ? yearOrRange.from : `${yearOrRange}-01-01`;
+  const to = isRange ? yearOrRange.to : `${yearOrRange}-12-31`;
   if (cloud()) {
     return api<StoredBankTransaction[]>(
-      `/api/bank-transactions?from=${year}-01-01&to=${year}-12-31`,
+      `/api/bank-transactions?from=${from}&to=${to}`,
     );
   }
   const db = await getDb();
+  const [startBound, endBound] = isRange
+    ? [from, to]
+    : yearBounds(yearOrRange);
+  const endOp = isRange ? "<=" : "<";
   return db.select<StoredBankTransaction[]>(
     `SELECT id, booking_date, value_date, partner_name, partner_iban, type,
             reference, account_name, amount_cents, datev_account, datev_bu_key
      FROM bank_transactions
-     WHERE company_id = $1 AND booking_date >= $2 AND booking_date < $3
+     WHERE company_id = $1 AND booking_date >= $2 AND booking_date ${endOp} $3
      ORDER BY booking_date DESC, id DESC`,
-    [companyId, ...yearBounds(year)],
+    [companyId, startBound, endBound],
   );
 }
 

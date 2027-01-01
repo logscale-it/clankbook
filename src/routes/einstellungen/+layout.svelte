@@ -13,6 +13,7 @@
 	const navItems = [
 		...(can('settings') ? [
 			{ get label() { return t('settings.organisation'); }, href: '/einstellungen/organisation' },
+			{ get label() { return t('settings.datevTab'); }, href: '/einstellungen/datev' },
 			{ get label() { return t('settings.invoice'); }, href: '/einstellungen/rechnung' },
 			{ get label() { return t('settings.vatTaxes'); }, href: '/einstellungen/mwst' }
 		] : []),
@@ -38,7 +39,7 @@
 	];
 
 	// Grant-gated subpages opened by URL while their tab is hidden: notice instead of a page of 403s.
-	const GATED = ['/einstellungen/organisation', '/einstellungen/rechnung', '/einstellungen/mwst', '/einstellungen/wiederkehrend', '/einstellungen/backup'];
+	const GATED = ['/einstellungen/organisation', '/einstellungen/datev', '/einstellungen/rechnung', '/einstellungen/mwst', '/einstellungen/wiederkehrend', '/einstellungen/backup'];
 	const forbidden = $derived(GATED.some((h) => page.url.pathname.startsWith(h) && !navItems.some((i) => i.href === h)));
 
 	// Sliding underline: a 1px-wide bar moved and stretched via transform only.
